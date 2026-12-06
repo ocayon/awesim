@@ -1,0 +1,816 @@
+// Rendering, input and HUD for the kite simulator. Physics lives in physics.js.
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1);   // physics frame: z up, x downwind
+const DATA = globalThis.KITE_DATA;
+const { KiteSim, vec } = globalThis.KitePhysics;
+
+// ---------------- scene ----------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9cc4e4);
+scene.fog = new THREE.Fog(0x9cc4e4, 600, 2500);
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.5, 5000);
+camera.position.set(-20, 0, 2);
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.enabled = false;
+
+scene.add(new THREE.HemisphereLight(0xeaf4ff, 0xb8c8a8, 1.3));
+const camLight = new THREE.DirectionalLight(0xffffff, 0.9);
+scene.add(camLight);
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.set(-300, -200, 500);
+scene.add(sun);
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), new THREE.MeshLambertMaterial({ color: 0x6f9a52 }));
+scene.add(ground);
+const grid = new THREE.GridHelper(2000, 80, 0x557a40, 0x5f8848);
+grid.rotation.x = Math.PI / 2; grid.position.z = 0.05;
+scene.add(grid);
+
+// ground station
+const gs = new THREE.Mesh(new THREE.BoxGeometry(4, 2.5, 2.2), new THREE.MeshLambertMaterial({ color: 0xd0d4d8 }));
+gs.position.set(0, 0, 1.1); scene.add(gs);
+const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, 1.6, 24), new THREE.MeshLambertMaterial({ color: 0x404850 }));
+drum.position.set(0, 0, 2.6); scene.add(drum);
+// windsock ahead-left of the pilot, in the default view: points downwind (+x), droops in light wind
+const SOCK_POLE = 6, SOCK_LEN = 2.6, SOCK_FULL_WIND = 8;   // [m], [m], [m/s] fully stretched
+const sockPole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, SOCK_POLE, 8), new THREE.MeshLambertMaterial({ color: 0xb8bec4 }));
+sockPole.rotation.x = Math.PI / 2; sockPole.position.set(3, 6, SOCK_POLE / 2); scene.add(sockPole);
+const windsock = new THREE.Group();                         // pivot at the pole top
+windsock.position.set(3, 6, SOCK_POLE); scene.add(windsock);
+for (let i = 0; i < 4; i++) {                               // orange / white bands, narrowing downwind
+  const r0 = 0.42 - 0.07 * i, r1 = 0.42 - 0.07 * (i + 1), len = SOCK_LEN / 4;
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, len, 16, 1, true),
+    new THREE.MeshLambertMaterial({ color: i % 2 ? 0xf4f4f4 : 0xff6a1a, side: THREE.DoubleSide }));
+  band.rotation.z = -Math.PI / 2; band.position.x = len * (i + 0.5);
+  windsock.add(band);
+}
+function updateWindsock() {
+  const u = globalThis.KitePhysics.windSpeed(sim.cmd.windRef, SOCK_POLE);
+  windsock.rotation.y = 1.2 * Math.max(0, 1 - u / SOCK_FULL_WIND);   // droop [rad]
+}
+
+// wind window guide on the tether-length sphere: elevation / azimuth lines,
+// the downwind meridian (az 0) and the window edge (az +-90) highlighted, labels
+const DEG = Math.PI / 180;
+const sphereDir = (el, az) => new THREE.Vector3(Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el));
+function guideLines(pairs, color, opacity) {
+  const pts = [];
+  for (const [a, b] of pairs) pts.push(a, b);
+  const l = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false }));
+  scene.add(l); return l;
+}
+const windowGuide = (() => {
+  const thin = [], main = [], edge = [];
+  for (let el = 15; el <= 75; el += 15) for (let az = -90; az < 90; az += 3)
+    thin.push([sphereDir(el * DEG, az * DEG), sphereDir(el * DEG, (az + 3) * DEG)]);
+  for (let az = -75; az <= 75; az += 15) for (let el = 0; el < 90; el += 3)
+    (az === 0 ? main : thin).push([sphereDir(el * DEG, az * DEG), sphereDir((el + 3) * DEG, az * DEG)]);
+  for (const az of [-90, 90]) for (let el = 0; el < 90; el += 3)
+    edge.push([sphereDir(el * DEG, az * DEG), sphereDir((el + 3) * DEG, az * DEG)]);
+  for (let az = -90; az < 90; az += 3) edge.push([sphereDir(0, az * DEG), sphereDir(0, (az + 3) * DEG)]);
+  return [guideLines(thin, 0xffffff, 0.35), guideLines(main, 0xfff27a, 0.8), guideLines(edge, 0xff8a5c, 0.7)];
+})();
+
+function makeLabel(text, color = "#ffffff") {
+  const c = document.createElement("canvas"); c.width = 256; c.height = 64;
+  const g = c.getContext("2d");
+  g.font = "bold 34px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+  g.lineWidth = 6; g.strokeStyle = "rgba(0,0,0,0.6)"; g.strokeText(text, 128, 32);
+  g.fillStyle = color; g.fillText(text, 128, 32);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, sizeAttenuation: false }));
+  scene.add(s); return s;
+}
+const labels = [];
+for (let el = 15; el <= 75; el += 15) labels.push({ dir: sphereDir(el * DEG, 0), s: makeLabel(`el ${el}°`, "#fff27a"), size: 0.07 });
+for (let az = -75; az <= 75; az += 15) if (az !== 0)
+  labels.push({ dir: sphereDir(4 * DEG, az * DEG), s: makeLabel(`az ${az}°`), size: 0.07 });
+labels.push({ dir: sphereDir(4 * DEG, 0), s: makeLabel("az 0° downwind", "#fff27a"), size: 0.1 });
+labels.push({ dir: sphereDir(20 * DEG, 90 * DEG), s: makeLabel("window edge", "#ff8a5c"), size: 0.09 });
+labels.push({ dir: sphereDir(20 * DEG, -90 * DEG), s: makeLabel("window edge", "#ff8a5c"), size: 0.09 });
+function updateGuide(L) {
+  for (const l of windowGuide) l.scale.setScalar(L);
+  for (const { dir, s, size } of labels) { s.position.copy(dir).multiplyScalar(L * 1.02); s.scale.set(size * 0.6 * 4, size * 0.6, 1); }
+}
+
+// wind streaks: short lines drifting downwind in a box that follows the camera
+const STREAK_N = 250, STREAK_BOX = 90;
+const streakGeom = new THREE.BufferGeometry();
+streakGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(6 * STREAK_N), 3));
+const streakSeeds = Array.from({ length: STREAK_N }, () => [Math.random(), Math.random(), Math.random()]);
+scene.add(new THREE.LineSegments(streakGeom, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.3, depthWrite: false })));
+let streakShift = 0;
+function updateStreaks(centre, dt) {
+  const z = Math.max(centre.z, 30);
+  const u = globalThis.KitePhysics.windSpeed(sim.cmd.windRef, z);
+  streakShift += u * dt;
+  const a = streakGeom.attributes.position.array, len = Math.min(0.35 * u, 6);
+  for (let i = 0; i < STREAK_N; i++) {
+    const [sx, sy, sz] = streakSeeds[i];
+    const x = centre.x - STREAK_BOX / 2 + ((sx * STREAK_BOX + streakShift) % STREAK_BOX);
+    const y = centre.y + (sy - 0.5) * STREAK_BOX, zz = Math.max(1, centre.z + (sz - 0.5) * STREAK_BOX * 0.6);
+    a.set([x, y, zz, x + len, y, zz], 6 * i);
+  }
+  streakGeom.attributes.position.needsUpdate = true;
+  streakGeom.computeBoundingSphere();
+}
+
+// tether (polyline, sags when slack)
+const TETHER_N = 120;   // smooth curve through the physics nodes
+const tetherGeom = new THREE.BufferGeometry();
+tetherGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * TETHER_N), 3));
+const tether = new THREE.Line(tetherGeom, new THREE.LineBasicMaterial({ color: 0x222222 }));
+tether.frustumCulled = false;   // its points move every frame; never cull it
+scene.add(tether);
+
+// trail
+const TRAIL_N = 2400;
+const trailGeom = new THREE.BufferGeometry();
+trailGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * TRAIL_N), 3));
+const trail = new THREE.Line(trailGeom, new THREE.LineBasicMaterial({ color: 0xffee88, transparent: true, opacity: 0.7 }));
+scene.add(trail);
+let trailCount = 0;
+
+// ---------------- ghost: AWETrim's optimal cycle at the nearest optimised wind ----------------
+// The path (reel-out green, reel-in blue) and a ghost KCU that flies it in
+// real time, restarted at each of the player's reel-out starts. G toggles.
+const GHOSTS = DATA.optimum?.ghost || [];
+let ghostOn = GHOSTS.length > 0, ghostIdx = -1, ghostT0 = 0, ghostPhase = null;
+const ghostGeom = new THREE.BufferGeometry();
+const ghostPath = new THREE.LineSegments(ghostGeom, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.55, depthWrite: false }));
+ghostPath.frustumCulled = false;
+scene.add(ghostPath);
+const ghostKite = new THREE.Mesh(new THREE.SphereGeometry(2.2, 16, 12),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6, depthWrite: false }));
+scene.add(ghostKite);
+function ghostWindIndex(w) {
+  let best = -1, dBest = Infinity;
+  DATA.optimum.wind.forEach((ww, k) => { if (Math.abs(ww - w) < dBest) { dBest = Math.abs(ww - w); best = k; } });
+  return best;
+}
+function buildGhostPath(k) {
+  const g = GHOSTS[k], n = g.out.length, pos = [], col = [];
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, c = g.out[i] ? [0.36, 0.81, 0.5] : [0.35, 0.63, 1];
+    pos.push(...g.xyz.slice(3 * i, 3 * i + 3), ...g.xyz.slice(3 * j, 3 * j + 3)); col.push(...c, ...c);
+  }
+  ghostGeom.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  ghostGeom.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  ghostGeom.computeBoundingSphere();
+}
+function updateGhost(o) {
+  const show = ghostOn && GHOSTS.length > 0 && !inMenu;
+  ghostPath.visible = ghostKite.visible = show;
+  if (!show) return;
+  const k = ghostWindIndex(sim.cmd.windRef);
+  if (k !== ghostIdx) { ghostIdx = k; buildGhostPath(k); }
+  // restart the ghost when the player's reel-out starts
+  const ph = o.launching ? null : mode === "easy" ? o.phase : o.cycle?.phase;
+  if (ph === "out" && ghostPhase !== "out") ghostT0 = o.t;
+  ghostPhase = ph;
+  const g = GHOSTS[k], n = g.out.length;
+  const f = (((o.t - ghostT0) / g.dt) % n + n) % n, i = Math.floor(f), j = (i + 1) % n, a = f - i;
+  ghostKite.position.set(...[0, 1, 2].map((c) => g.xyz[3 * i + c] * (1 - a) + g.xyz[3 * j + c] * a));
+}
+function ghostInfo() {
+  if (!GHOSTS.length) return "ghost        — (no optimum table)";
+  const k = ghostWindIndex(sim.cmd.windRef), g = GHOSTS[k];
+  return `ghost        ${ghostOn ? "on" : "off"} (G): optimum at ${DATA.optimum.wind[k]} m/s, ${(DATA.optimum.power[k] / 1000).toFixed(2)} kW, cycle ${g.period.toFixed(0)} s`;
+}
+
+// ---------------- kite model (deformed shapes from the ROM identification sweep) ----------------
+// DATA.shapes: the coupled VSM + wireframe states on a (u_p, u_s) grid, every
+// node in the kite frame (KCU at the origin, z along the bridle resultant,
+// x leading -> trailing edge). Interpolated bilinearly, ribs splined spanwise.
+const SH = DATA.shapes;
+const NR = SH.ribs.length, SUB = 4, NS = (NR - 1) * SUB + 1, NC = 12, RING = 10;
+const NNODE = SH.nodes[0][0].length / 3;
+const kite = new THREE.Group();
+scene.add(kite);
+
+const canopyGeom = new THREE.BufferGeometry();
+canopyGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * NS * NC), 3));
+{
+  const idx = [];
+  for (let i = 0; i < NS - 1; i++) for (let j = 0; j < NC - 1; j++) {
+    const a = i * NC + j, b = a + 1, c = a + NC, d = c + 1;
+    idx.push(a, c, b, b, c, d);
+  }
+  canopyGeom.setIndex(idx);
+}
+const canopy = new THREE.Mesh(canopyGeom, new THREE.MeshStandardMaterial({ color: 0x2f7fd6, side: THREE.DoubleSide, roughness: 0.7, metalness: 0 }));
+kite.add(canopy);
+
+const tubeGeom = new THREE.BufferGeometry();
+tubeGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * NS * RING), 3));
+{
+  const idx = [];
+  for (let i = 0; i < NS - 1; i++) for (let j = 0; j < RING; j++) {
+    const j2 = (j + 1) % RING, a = i * RING + j, b = i * RING + j2, c = a + RING, d = b + RING;
+    idx.push(a, c, b, b, c, d);
+  }
+  tubeGeom.setIndex(idx);
+}
+const tube = new THREE.Mesh(tubeGeom, new THREE.MeshStandardMaterial({ color: 0xf2f2f2, side: THREE.DoubleSide, roughness: 0.5 }));
+kite.add(tube);
+
+// struts at the ribs (chordwise lines over the canopy)
+const strutGeom = new THREE.BufferGeometry();
+strutGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * NR * 2 * (NC - 1)), 3));
+{ const l = new THREE.LineSegments(strutGeom, new THREE.LineBasicMaterial({ color: 0x1b3f6b })); l.frustumCulled = false; kite.add(l); }
+
+// the bridle: the wireframe's lines and tapes, node to node
+const bridleGeom = new THREE.BufferGeometry();
+bridleGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * SH.lines.length * 2), 3));
+{ const l = new THREE.LineSegments(bridleGeom, new THREE.LineBasicMaterial({ color: 0x333333, transparent: true, opacity: 0.6 })); l.frustumCulled = false; kite.add(l); }
+
+const kcu = new THREE.Mesh(new THREE.CylinderGeometry(DATA.kcu.diameter / 2, DATA.kcu.diameter / 2, DATA.kcu.length, 16),
+  new THREE.MeshStandardMaterial({ color: 0xe0b020 }));
+kcu.rotation.x = Math.PI / 2;   // cylinder axis along local z (tether)
+kite.add(kcu);
+
+const V = (a) => new THREE.Vector3(a[0], a[1], a[2]);
+// bracket of x in a sorted grid: index i and weight f of g[i + 1], clamped to the grid
+function bracket(g, x) {
+  if (x <= g[0]) return [0, 0];
+  if (x >= g[g.length - 1]) return [g.length - 2, 1];
+  let i = 0; while (x > g[i + 1]) i++;
+  return [i, (x - g[i]) / (g[i + 1] - g[i])];
+}
+const shapeNodes = new Float32Array(3 * NNODE);
+const leCurve = new THREE.CatmullRomCurve3(Array.from({ length: NR }, () => new THREE.Vector3()), false, "centripetal");
+const teCurve = new THREE.CatmullRomCurve3(Array.from({ length: NR }, () => new THREE.Vector3()), false, "centripetal");
+let shapeKey = "";
+function updateKiteShape(up, us) {
+  const key = up.toFixed(3) + "/" + us.toFixed(3);
+  if (key === shapeKey) return;
+  shapeKey = key;
+  const [i, fi] = bracket(SH.u_p, up), [j, fj] = bracket(SH.u_s, us);
+  const a = SH.nodes[i][j], b = SH.nodes[i][j + 1], c = SH.nodes[i + 1][j], d = SH.nodes[i + 1][j + 1];
+  const wa = (1 - fi) * (1 - fj), wb = (1 - fi) * fj, wc = fi * (1 - fj), wd = fi * fj;
+  for (let k = 0; k < shapeNodes.length; k++) shapeNodes[k] = wa * a[k] + wb * b[k] + wc * c[k] + wd * d[k];
+  const node = (n, out) => out.set(shapeNodes[3 * n], shapeNodes[3 * n + 1], shapeNodes[3 * n + 2]);
+  SH.ribs.forEach(([le, te], r) => { node(le, leCurve.points[r]); node(te, teCurve.points[r]); });
+  const LE = [], TE = [];
+  for (let s = 0; s < NS; s++) { const t = s / (NS - 1); LE.push(leCurve.getPoint(t)); TE.push(teCurve.getPoint(t)); }
+
+  const cp = canopyGeom.attributes.position.array, tp = tubeGeom.attributes.position.array, sp = strutGeom.attributes.position.array;
+  let si = 0;
+  const tmp = new THREE.Vector3(), chord = new THREE.Vector3(), span = new THREE.Vector3(), nrm = new THREE.Vector3(), bin = new THREE.Vector3();
+  for (let s = 0; s < NS; s++) {
+    chord.subVectors(TE[s], LE[s]);
+    const c = chord.length(); chord.normalize();
+    span.subVectors(LE[Math.min(s + 1, NS - 1)], LE[Math.max(s - 1, 0)]).normalize();
+    nrm.crossVectors(chord, span).normalize();
+    if (nrm.dot(LE[s]) < 0) nrm.negate();             // away from the KCU
+    const rTube = 0.05 * c;
+    // canopy: the wireframe carries no airfoil, so a fixed camber line (visual)
+    for (let q = 0; q < NC; q++) {
+      const t = q / (NC - 1);
+      const camber = 0.09 * c * Math.sin(Math.PI * Math.pow(t, 0.75));
+      tmp.copy(LE[s]).addScaledVector(chord, t * c + (q === 0 ? rTube : 0)).addScaledVector(nrm, camber + (q === 0 ? rTube : 0));
+      cp.set([tmp.x, tmp.y, tmp.z], 3 * (s * NC + q));
+      if (q > 0 && s % SUB === 0) { sp.set(cp.subarray(3 * (s * NC + q - 1), 3 * (s * NC + q)), 3 * si); sp.set([tmp.x, tmp.y, tmp.z], 3 * si + 3); si += 2; }
+    }
+    // leading-edge tube ring
+    bin.crossVectors(nrm, span).normalize();
+    for (let q = 0; q < RING; q++) {
+      const ang = 2 * Math.PI * q / RING;
+      tmp.copy(LE[s]).addScaledVector(chord, rTube).addScaledVector(nrm, rTube)
+        .addScaledVector(nrm, rTube * Math.cos(ang)).addScaledVector(bin, rTube * Math.sin(ang));
+      tp.set([tmp.x, tmp.y, tmp.z], 3 * (s * RING + q));
+    }
+  }
+  const bp = bridleGeom.attributes.position.array;
+  SH.lines.forEach(([n0, n1], k) => {
+    bp.set(shapeNodes.subarray(3 * n0, 3 * n0 + 3), 6 * k);
+    bp.set(shapeNodes.subarray(3 * n1, 3 * n1 + 3), 6 * k + 3);
+  });
+  for (const g of [canopyGeom, tubeGeom, strutGeom, bridleGeom]) g.attributes.position.needsUpdate = true;
+  canopyGeom.computeVertexNormals(); tubeGeom.computeVertexNormals();
+  canopyGeom.computeBoundingSphere(); tubeGeom.computeBoundingSphere();
+}
+
+// ---------------- simulation ----------------
+const sim = new KiteSim(DATA, { windRef: 8, launch: true });
+let paused = false, camMode = 1, helpVisible = true;   // default: pilot wide
+// game modes: "easy" = automatic winch (force curve) and depower, the player
+// switches the pumping phase; "hard" = manual winch speed and depower.
+let mode = "easy", inMenu = true;
+const CAM_MODES = ["pilot", "pilot wide", "chase", "orbit"];
+let firstFrame = true, orbitInit = false, zbCentre = [0, 0, 1];
+const orbitOffset = new THREE.Vector3(-20, -20, 6);
+// debug URL options: ?warm=SECONDS (pre-simulate) &cam=0..3 &off=x,y,z (orbit offset) &fov=DEG &us=STEERING
+const params = new URLSearchParams(location.search);
+if (params.has("cam")) { camMode = +params.get("cam"); orbit.enabled = CAM_MODES[camMode] === "orbit"; }
+if (params.has("off")) orbitOffset.fromArray(params.get("off").split(",").map(Number));
+if (params.has("fov")) { camera.fov = +params.get("fov"); camera.updateProjectionMatrix(); }
+const holdSteer = params.has("us") ? +params.get("us") : null;
+const keys = new Set();
+
+window.addEventListener("keydown", (e) => {
+  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " ", "Tab"].includes(e.key)) e.preventDefault();
+  keys.add(e.key.toLowerCase());
+  if (inMenu) { if (e.key === "Enter") startGame(mode, menuWind, true); return; }
+  const easy = mode === "easy", pump = sim.cmd.pump;
+  switch (e.key.toLowerCase()) {
+    case "w":
+      if (!easy) sim.cmd.vWinch = Math.min(sim.cmd.vWinch + 0.5, DATA.winch.speed_max);
+      else if (sim.phase === "out") pump.scaleOut = Math.min(pump.scaleOut * 1.1, 2);   // more tension at a given reel speed
+      else pump.scaleIn = Math.min(pump.scaleIn * 1.1, 2);
+      break;
+    case "s":
+      if (!easy) sim.cmd.vWinch = Math.max(sim.cmd.vWinch - 0.5, DATA.winch.speed_min);
+      else if (sim.phase === "out") pump.scaleOut = Math.max(pump.scaleOut / 1.1, 0.5);
+      else pump.scaleIn = Math.max(pump.scaleIn / 1.1, 0.5);
+      break;
+    case "x": if (!easy) sim.cmd.vWinch = 0; break;
+    case " ": if (easy && !sim.launching && !run.over) sim.setPhase(sim.phase === "out" ? "in" : "out"); else if (!easy && !run.over) paused = !paused; break;
+    case "p": if (!run.over) paused = !paused; break;
+    case "escape": showMenu(); break;
+    case "+": case "=": case "-": case "_":
+      if (runLength > 0) { toast("The wind is fixed in a timed run (choose it in the menu)"); break; }
+      sim.cmd.windRef = Math.min(Math.max(sim.cmd.windRef + (e.key === "+" || e.key === "=" ? 1 : -1), 2), 20); break;
+    case "tab": detailsOn = !detailsOn; details.style.display = detailsOn ? "" : "none"; break;
+    case "r": relaunch(); break;
+    case "c": camMode = (camMode + 1) % CAM_MODES.length; orbit.enabled = CAM_MODES[camMode] === "orbit"; firstFrame = true; orbitInit = false; break;
+    case "k": sim.cmd.rateScale = sim.cmd.rateScale === 1 ? 3 : 1; break;
+    case "g": ghostOn = !ghostOn; toast(ghostOn ? "Ghost on: AWETrim's optimal cycle, restarted with each reel-out" : "Ghost off", 3); break;
+    case "h": helpVisible = !helpVisible; document.getElementById("help").style.display = helpVisible ? "" : "none"; break;
+  }
+});
+window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+function relaunch() {
+  startSim(sim.cmd.windRef);
+  trailCount = 0; paused = false;
+  resetRun();
+}
+
+// ---------------- run: timer, score, overload strikes ----------------
+// Score: the net energy of the completed, valid pumping cycles (physics.js
+// updateCycle). A timed run ends at the clock, a crash, or the third overload
+// (tension above the tether rating for OVERLOAD_STRIKE_TIME).
+// A strike: tension above the rating for OVERLOAD_STRIKE_TIME (the drum
+// yields, so only when it cannot yield fast enough), or the drum above its
+// nominal top reel-out speed for OVERSPEED_STRIKE_TIME (the drive's margin is
+// for gusts, not for flying on it).
+// The drum's inertia (GS1, 300.7 kg at the tether) puts short spikes above
+// the rating whenever the kite pulls the drum faster: an overload strike is
+// tension above OVERLOAD_TRIP x the rating for OVERLOAD_STRIKE_TIME.
+const STRIKES_MAX = 3, OVERLOAD_STRIKE_TIME = 0.3, OVERSPEED_STRIKE_TIME = 2;   // [-], [s], [s]
+const OVERLOAD_TRIP = 1.1;                                                     // x the tether rating
+// Easy is for learning the cycle: overloads only warn there (strikes in Hard).
+let runLength = 300;                                   // [s]; 0 = free flight
+let detailsOn = false;
+const run = { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0 };
+const details = document.getElementById("details"), toastEl = document.getElementById("toast"), results = document.getElementById("results");
+let toastTimer = null;
+function toast(html, seconds = 6) {
+  toastEl.innerHTML = html; toastEl.style.opacity = 1;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { toastEl.style.opacity = 0; }, seconds * 1000);
+}
+function hideResults() { results.style.display = "none"; }
+function resetRun() {
+  Object.assign(run, { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0 });
+  hideResults(); toastEl.style.opacity = 0;
+}
+function updateRun(o, dtSim) {
+  if (run.over || inMenu || !o.cycle) return;
+  const Tmax = DATA.tether.force_max, scored = runLength > 0;
+  if (scored && mode === "easy" && o.T > OVERLOAD_TRIP * Tmax) {
+    if (!run.inOverload) { run.inOverload = true; toast(`<span class="warn">Overload</span> — tension above ${(OVERLOAD_TRIP * Tmax / 1000).toFixed(1)} kN: fly higher or less crosswind (a strike in Hard)`, 3); }
+  } else if (scored && mode === "hard" && o.T > OVERLOAD_TRIP * Tmax) {
+    run.overT += dtSim;
+    if (!run.inOverload && run.overT > OVERLOAD_STRIKE_TIME) {
+      run.inOverload = true; run.strikes++;
+      toast(`<span class="bad">Overload strike ${run.strikes}/${STRIKES_MAX}</span> — tension above ${(OVERLOAD_TRIP * Tmax / 1000).toFixed(1)} kN (110 % of the rating)`);
+    }
+  } else if (o.T < 0.95 * Tmax) { run.overT = 0; run.inOverload = false; }
+  if (scored && o.overspeed) {
+    run.speedT += dtSim;
+    if (!run.inOverspeed && run.speedT > OVERSPEED_STRIKE_TIME) {
+      run.inOverspeed = true; run.strikes++;
+      toast(`<span class="bad">Overspeed strike ${run.strikes}/${STRIKES_MAX}</span> — the drum ran above ${DATA.winch.speed_max} m/s for ${OVERSPEED_STRIKE_TIME} s: depower or fly less crosswind`);
+    }
+  } else if (o.vWinch < DATA.winch.speed_max - 0.2) { run.speedT = 0; run.inOverspeed = false; }
+  const cy = o.cycle;
+  if (cy.closed > run.lastClosed) {
+    run.lastClosed = cy.closed;
+    const c = cy.last;
+    toast(c.valid
+      ? `${scored ? `Cycle ${cy.count}` : "Practice cycle"}: <b>${(c.power / 1000).toFixed(2)} kW</b> net${pctOpt(c.power)} · ${(c.energy / 3600).toFixed(0)} Wh in ${c.time.toFixed(0)} s · stroke ${c.stroke.toFixed(0)} m · reel-in cost ${(100 * c.reelInCost).toFixed(0)} %`
+      : `<span class="warn">Cycle not counted</span>: ${c.why}`);
+  }
+  if (run.strikes >= STRIKES_MAX) endRun("Three strikes: the ground station tripped");
+  else if (o.crashed) endRun("Crashed" + (o.collapseReason ? ` (${o.collapseReason})` : ""));
+  else if (runLength > 0 && o.t >= runLength) endRun("Time");
+}
+function endRun(reason) {
+  run.over = true; run.reason = reason;
+  const cy = sim.cycle, score = cy.energyValid / 3600;
+  if (runLength === 0) {                              // free flight: nothing scored
+    results.innerHTML = `<div class="card">
+<h2>${reason}</h2>
+<p class="sub">${mode.toUpperCase()} · free flight · wind ${sim.cmd.windRef} m/s at ${WIND_HREF} m · ${fmtTime(sim.t)} flown</p>
+<p class="note"><b>R</b> launch again · <b>Esc</b> menu</p></div>`;
+    results.style.display = "";
+    return;
+  }
+  const key = `awesim-best-${mode}-${sim.cmd.windRef}-${runLength}`;
+  let best = null;
+  try { best = JSON.parse(localStorage.getItem(key) || "null"); } catch (e) { best = null; }
+  const record = best === null || score > best.score;
+  if (record && score > 0) { try { localStorage.setItem(key, JSON.stringify({ score, cycles: cy.count, bestPower: cy.bestPower, date: new Date().toISOString() })); } catch (e) { /* storage off */ } }
+  const runName = runLength > 0 ? `${runLength / 60} min run` : "free flight";
+  results.innerHTML = `<div class="card">
+<h2>${reason}</h2>
+<p class="sub">${mode.toUpperCase()} · ${runName} · wind ${sim.cmd.windRef} m/s at ${WIND_HREF} m · ${fmtTime(sim.t)} flown</p>
+<div class="score">${score.toFixed(0)} <small>Wh</small></div>
+<p>${cy.count} valid cycle${cy.count === 1 ? "" : "s"}${cy.count ? ` · average ${(cy.energyValid / Math.max(cyclesTime(cy), 1) / 1000).toFixed(2)} kW${pctOpt(cy.energyValid / Math.max(cyclesTime(cy), 1))}` : ""}${cy.bestPower > 0 ? ` · best cycle ${(cy.bestPower / 1000).toFixed(2)} kW${pctOpt(cy.bestPower)}` : ""}${run.strikes ? ` · ${run.strikes} overload strike${run.strikes > 1 ? "s" : ""}` : ""}</p>
+<p>${record && score > 0 ? `<b class="ok">New record</b>${best ? ` (was ${best.score.toFixed(0)} Wh)` : ""}` : best ? `Record: ${best.score.toFixed(0)} Wh` : "No record yet: complete a pumping cycle to score."}</p>
+<p class="note"><b>R</b> fly again · <b>Esc</b> menu</p></div>`;
+  results.style.display = "";
+}
+// time spent in valid cycles, for the run's average cycle power
+function cyclesTime(cy) { return cy.validTime || 0; }
+// cycle power against AWETrim's optimal cycle at the set wind
+const WIND_HREF = DATA.wind ? DATA.wind.height_ref : 10;
+function optPower() { return sim.optimum ? sim.optimum.power(sim.cmd.windRef) : null; }
+function pctOpt(P) { const Po = optPower(); return Po ? ` (${(100 * P / Po).toFixed(0)} % of optimum)` : ""; }
+function fmtTime(sec) { sec = Math.max(0, Math.ceil(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; }
+
+// ---------------- entry screen ----------------
+const ROM_MIN_TENSION = ((DATA.rom.validity || {}).min_tether_force_n ?? 602);
+const menu = document.getElementById("menu");
+let menuWind = 8;
+const HELP = {
+  easy: `<b>EASY</b> · automatic winch and depower<br>
+<b>←/→</b> or <b>A/D</b> steer &nbsp; <b>Space</b> switch phase: reel-out ↔ reel-in &nbsp; <b>W/S</b> more / less force (this phase)<br>
+<b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
+  hard: `<b>HARD</b> · manual winch and depower<br>
+<b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; <b>W/S</b> winch reel out / in &nbsp; <b>X</b> stop winch<br>
+<b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>Space</b>/<b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
+};
+const MODE_TEXT = {
+  easy: "<b>Easy</b>: the winch and the depower follow AWETrim's optimal cycle at the wind (reel-out on its force–speed line, reel-in at its tension). You steer and switch reel-out ↔ reel-in with <b>Space</b>.",
+  hard: "<b>Hard</b>: you set the winch speed (<b>W/S</b>) and the depower (<b>↑/↓</b>), no force control. Keep the tether loaded and within its rating yourself.",
+};
+function selectMode(m) {
+  mode = m;
+  menu.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("sel", b.dataset.mode === m));
+  document.getElementById("mode-desc").innerHTML = MODE_TEXT[m];
+}
+function selectRun(len) {
+  runLength = len;
+  menu.querySelectorAll("[data-run]").forEach((b) => b.classList.toggle("sel", +b.dataset.run === len));
+  document.getElementById("menu-start").textContent = len > 0 ? "Start in flight (Enter)" : "Launch from the ground (Enter)";
+}
+function setMenuWind(w) {
+  menuWind = Math.min(Math.max(w, 4), 16);
+  document.getElementById("menu-wind").textContent = `${menuWind} m/s`;
+  document.getElementById("menu-href").textContent = WIND_HREF;
+  drawWindProfile(menuWind);
+}
+function selectGhost(on) {
+  ghostOn = on && GHOSTS.length > 0;
+  menu.querySelectorAll("[data-ghost]").forEach((b) => b.classList.toggle("sel", (b.dataset.ghost === "1") === ghostOn));
+}
+
+// The wind profile of the set wind (speed over height) with the band of
+// heights the optimal cycle flies in, and the optimum's key numbers.
+const PROFILE_TOP = 400;                               // [m] plotted height
+function windProfileText() {
+  const W = DATA.wind || { model: "log", z0: 0.1, height_ref: 10 };
+  return W.model === "explog"
+    ? `log–power blend (AWETrim explog): z<sub>0</sub> ${(W.z0 * 1000).toPrecision(2)} mm, α ${W.alpha.toFixed(3)}`
+    : `logarithmic: z<sub>0</sub> ${W.z0} m`;
+}
+function ghostHeights(wind) {
+  if (!GHOSTS.length) return null;
+  const k = ghostWindIndex(wind), g = GHOSTS[k], zs = [];
+  for (let i = 2; i < g.xyz.length; i += 3) zs.push(g.xyz[i]);
+  const out = zs.filter((z, i) => g.out[i]);
+  return { k, min: Math.min(...zs), max: Math.max(...zs), outMean: out.reduce((a, b) => a + b, 0) / Math.max(out.length, 1) };
+}
+function drawWindProfile(wind) {
+  const svg = document.getElementById("menu-profile"), info = document.getElementById("menu-opt");
+  const ws = (z) => globalThis.KitePhysics.windSpeed(wind, z);
+  const W = 210, H = 170, L = 34, B = 22, T = 8, R = 8;
+  const vMax = Math.ceil(ws(PROFILE_TOP) / 2) * 2 + 2;
+  const X = (v) => L + (W - L - R) * v / vMax, Y = (z) => H - B - (H - B - T) * z / PROFILE_TOP;
+  const gh = ghostHeights(wind);
+  let s = "";
+  if (gh) s += `<rect x="${L}" y="${Y(gh.max)}" width="${W - L - R}" height="${Y(gh.min) - Y(gh.max)}" fill="rgba(92,207,127,0.16)"/>` +
+    `<text x="${W - R - 2}" y="${Y(gh.max) + 11}" text-anchor="end">optimum flies here</text>`;
+  for (let z = 0; z <= PROFILE_TOP; z += 100) s += `<line x1="${L}" x2="${W - R}" y1="${Y(z)}" y2="${Y(z)}" stroke="#2c4862"/><text x="${L - 4}" y="${Y(z) + 3}" text-anchor="end">${z}</text>`;
+  for (let v = 0; v <= vMax; v += vMax > 12 ? 4 : 2) s += `<text x="${X(v)}" y="${H - B + 13}" text-anchor="middle">${v}</text>`;
+  const pts = [];
+  for (let z = 1; z <= PROFILE_TOP; z += 4) pts.push(`${X(ws(z)).toFixed(1)},${Y(z).toFixed(1)}`);
+  s += `<polyline points="${pts.join(" ")}" fill="none" stroke="#6fc2ff" stroke-width="2"/>`;
+  s += `<circle cx="${X(wind)}" cy="${Y(WIND_HREF)}" r="3.5" fill="#ff7f3f"/>`;
+  s += `<text x="${L + 2}" y="${T + 9}">height [m]</text><text x="${W - R}" y="${H - 1}" text-anchor="end">wind [m/s]</text>`;
+  svg.innerHTML = s;
+  const at = (z) => ws(z).toFixed(1);
+  let html = `<b>Wind profile</b> · ${windProfileText()}<br>${wind} m/s at ${WIND_HREF} m (dot) → ${at(100)} m/s at 100 m, ${at(200)} m/s at 200 m, ${at(300)} m/s at 300 m`;
+  const O = DATA.optimum, k = gh ? gh.k : -1;
+  if (O && k >= 0 && Math.abs(O.wind[k] - wind) < 0.01) {
+    html += `<br><b>AWETrim optimum</b> · <b>${(O.power[k] / 1000).toFixed(1)} kW</b> · cycle ${O.cycle_time[k].toFixed(0)} s · tether ${O.length_min[k].toFixed(0)}–${O.length_max[k].toFixed(0)} m` +
+      ` · reel-out ${O.reel_out_speed[k].toFixed(1)} m/s at ${(O.reel_out_tension[k] / 1000).toFixed(1)} kN, reel-in ${(-O.reel_in_speed[k]).toFixed(1)} m/s at ${(O.reel_in_tension[k] / 1000).toFixed(1)} kN` +
+      ` · flies ${gh.min.toFixed(0)}–${gh.max.toFixed(0)} m high <span class="dim">(quasi-steady: a ceiling, not fully reachable)</span>`;
+  } else if (O) {
+    html += `<br><span class="dim">No AWETrim optimum at this wind (computed for ${O.wind[0]}–${O.wind[O.wind.length - 1]} m/s): the ghost and Easy use the nearest.</span>`;
+  }
+  info.innerHTML = html;
+}
+// Scored runs start in flight where the ghost (the optimal cycle) starts its
+// reel-out, so both fly from the same point; free flight starts on the ground.
+function startOpts(wind) {
+  if (runLength === 0) return { windRef: wind, launch: true };
+  if (!GHOSTS.length) return { windRef: wind };
+  const g = GHOSTS[ghostWindIndex(wind)], p = g.xyz.slice(0, 3), q = g.xyz.slice(3, 6);
+  return { windRef: wind, startPos: p, startVel: q.map((x, i) => (x - p[i]) / g.dt), depower: g.depower[0] };
+}
+function startSim(wind) {
+  sim.cmd.vWinch = 0;
+  sim.reset(startOpts(wind));
+  // Hard, in flight: the winch already reels out (to the 0.5 m/s step of W/S)
+  if (mode === "hard" && !sim.launching) sim.cmd.vWinch = Math.round(sim.vWinch * 2) / 2;
+  ghostPhase = null;
+}
+function startGame(m, wind, fromMenu) {
+  mode = m;
+  sim.cmd.winchMode = m === "easy" ? "auto" : "speed";
+  startSim(wind);
+  trailCount = 0; paused = false; inMenu = false;
+  resetRun();
+  menu.style.display = "none";
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  document.getElementById("help").innerHTML = HELP[m];
+  // the wind the run is flown in
+  const gh = ghostHeights(wind);
+  const zFly = gh ? gh.outMean : 150;
+  toast(`Wind <b>${wind} m/s</b> at ${WIND_HREF} m → <b>${globalThis.KitePhysics.windSpeed(wind, zFly).toFixed(1)} m/s</b> at ${zFly.toFixed(0)} m, ` +
+        `where the optimum reels out${optPower() ? ` · optimum ${(optPower() / 1000).toFixed(1)} kW` : ""}`, 7);
+}
+function showMenu() {
+  inMenu = true; paused = true;
+  if (!sim.out.er) sim.step(1 / 240);               // a first state, so the scene behind the menu is set up
+  document.getElementById("help").innerHTML = HELP[mode];
+  selectMode(mode); selectRun(runLength); selectGhost(ghostOn); setMenuWind(Math.round(sim.cmd.windRef));
+  hideResults();
+  menu.style.display = "";
+}
+menu.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => selectMode(b.dataset.mode)));
+menu.querySelectorAll("[data-run]").forEach((b) => b.addEventListener("click", () => selectRun(+b.dataset.run)));
+menu.querySelectorAll("[data-ghost]").forEach((b) => b.addEventListener("click", () => selectGhost(b.dataset.ghost === "1")));
+document.getElementById("menu-wind-down").addEventListener("click", () => setMenuWind(menuWind - 1));
+document.getElementById("menu-wind-up").addEventListener("click", () => setMenuWind(menuWind + 1));
+document.getElementById("menu-start").addEventListener("click", () => startGame(mode, menuWind, true));
+// debug URL options ?mode=easy|hard &warm=SECONDS skip the entry screen
+if (params.has("run")) selectRun(+params.get("run"));   // 0: free flight
+if (params.has("mode") || params.has("warm")) startGame(params.get("mode") || "hard", +(params.get("wind") || 8), false);
+if (params.has("warm")) { const n = +params.get("warm") * 240; for (let i = 0; i < n; i++) { if (holdSteer !== null) sim.cmd.us = holdSteer; sim.step(1 / 240); } }
+if (inMenu) showMenu();
+
+function readInputs() {
+  const c = DATA.controls;
+  const left = keys.has("arrowleft") || keys.has("a"), right = keys.has("arrowright") || keys.has("d");
+  // +u_s turns the kite left as seen by the pilot
+  sim.cmd.us = (left ? c.steering_range[1] : 0) + (right ? c.steering_range[0] : 0);
+  if (holdSteer !== null && !left && !right) sim.cmd.us = holdSteer;
+  if (mode === "easy") return;                       // the auto winch sets the depower
+  if (keys.has("arrowup")) sim.cmd.up = c.depower_range[0];
+  else if (keys.has("arrowdown")) sim.cmd.up = c.depower_range[1];
+  else sim.cmd.up = sim.up;
+}
+
+// ---------------- frame loop ----------------
+const DT = 1 / 240;
+let acc = 0, last = performance.now();
+const camPos = new THREE.Vector3(-20, 0, 2), camLook = new THREE.Vector3();
+const basis = new THREE.Matrix4();
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const elapsed = Math.min((now - last) / 1000, 0.1); last = now;
+  readInputs();
+  let stepped = 0;
+  if (!paused && !inMenu && !run.over) {
+    acc += elapsed;
+    while (acc >= DT) { sim.step(DT); acc -= DT; stepped += DT; }
+  }
+  updateRun(sim.out, stepped);
+  const o = sim.out;
+  if (!o.er) { renderer.render(scene, camera); return; }
+  const p = V(sim.pos);
+
+  // kite attitude: z along the bridle (away from the tether), x from leading to
+  // trailing edge: the airflow turned onto the heading (keeps the pitch, shows sideslip)
+  const vaR = vec.dot(o.va_vec, o.er);
+  const vaT = vec.norm(vec.sub(o.va_vec, vec.mul(o.er, vaR)));
+  const flowOnHeading = vec.sub(vec.mul(o.er, vaR), vec.mul(o.heading, Math.max(vaT, 1)));
+  const zb = o.collapsed ? vec.unit(vec.add(o.er, vec.mul(o.heading, 0.8))) : vec.unit(o.er);   // the wing axis (bridle line)
+  const xa = vec.unit(vec.sub(flowOnHeading, vec.mul(zb, vec.dot(flowOnHeading, zb))));
+  const yb = vec.cross(zb, xa);
+  basis.makeBasis(V(xa), V(yb), V(zb));
+  zbCentre = zb;
+  kite.position.copy(p);
+  kite.quaternion.setFromRotationMatrix(basis);
+  updateKiteShape(sim.up, sim.us);
+
+  // tether: smooth curve through the simulated nodes (drum -> kite)
+  const tp = tetherGeom.attributes.position.array;
+  const curve = new THREE.CatmullRomCurve3(sim.nodes.map((n) => V(n)));
+  curve.getSpacedPoints(TETHER_N - 1).forEach((q, i) => tp.set([q.x, q.y, q.z], 3 * i));
+  tetherGeom.attributes.position.needsUpdate = true;
+  updateGuide(sim.L);
+  updateGhost(o);
+  updateWindsock();
+
+  // trail
+  const tr = trailGeom.attributes.position.array;
+  if (trailCount < TRAIL_N) trailCount++; else tr.copyWithin(0, 3);
+  tr.set([p.x, p.y, p.z], 3 * (trailCount - 1));
+  trailGeom.setDrawRange(0, trailCount);
+  trailGeom.attributes.position.needsUpdate = true;
+  trailGeom.computeBoundingSphere();
+
+  // camera
+  const mode = CAM_MODES[camMode];
+  const kiteCentre = p.clone().addScaledVector(V(zbCentre), 9);   // the wing, not the KCU
+  if (mode === "pilot" || mode === "pilot wide") {
+    camera.position.set(-14, -6, 1.8);          // beside the ground station, upwind
+    camLook.copy(firstFrame ? kiteCentre : camLook.lerp(kiteCentre, 0.25));
+    camera.lookAt(camLook);
+    // pilot: zoom so the kite spans ~1/6 of the view; wide: the whole window
+    const dist = camera.position.distanceTo(kiteCentre);
+    camera.fov = mode === "pilot" ? THREE.MathUtils.clamp(2 * Math.atan(26 / dist) * 180 / Math.PI, 8, 60) : 70;
+    camera.updateProjectionMatrix();
+  } else if (mode === "chase") {
+    const h = V(o.heading), er = V(o.er);
+    const target = kiteCentre.clone().addScaledVector(h, -28).addScaledVector(er, -10);
+    camera.position.copy(firstFrame ? target : camera.position.lerp(target, 0.08));
+    camLook.copy(firstFrame ? kiteCentre : camLook.lerp(kiteCentre, 0.3)); camera.lookAt(camLook);
+    if (camera.fov !== 50) { camera.fov = 50; camera.updateProjectionMatrix(); }
+  } else {
+    // orbit: follows the kite, drag to look around, scroll to zoom
+    if (firstFrame || !orbitInit) { camera.position.copy(kiteCentre).add(orbitOffset); orbitInit = true; }
+    else camera.position.add(kiteCentre.clone().sub(orbit.target));
+    orbit.target.copy(kiteCentre); orbit.update();
+    if (camera.fov !== 50) { camera.fov = 50; camera.updateProjectionMatrix(); }
+  }
+  firstFrame = false;
+
+  camLight.position.copy(camera.position); camLight.target.position.copy(camLook); camLight.target.updateMatrixWorld();
+  updateStreaks(kiteCentre, paused ? 0 : elapsed);
+  updateHud(o);
+  renderer.render(scene, camera);
+}
+
+// ---------------- HUD ----------------
+const hud = document.getElementById("hud"), status = document.getElementById("status");
+function bar(x, lo, hi, centred) {
+  const f = Math.min(Math.max((x - lo) / (hi - lo), 0), 1);
+  const style = centred ? `left:${Math.min(f, 0.5) * 100}%;width:${Math.abs(f - 0.5) * 100}%` : `left:0;width:${f * 100}%`;
+  return `<span class="bar"><i style="${style}"></i></span>`;
+}
+function tensionBar(T) {
+  const Tmax = DATA.tether.force_max, hi = 1.25 * Tmax, f = Math.min(Math.max(T, 0) / hi, 1);
+  const col = T > Tmax ? "#ff6b6b" : T > 0.8 * Tmax ? "#ffb347" : "#6fc2ff";
+  return `<span class="bar wide"><i style="left:0;width:${f * 100}%;background:${col}"></i><u style="left:${100 / 1.25}%"></u></span>`;
+}
+// The phase pill: what to fly now, and a countdown before the auto switch
+// so the pilot can start changing the trajectory.
+const phaseEl = document.getElementById("phase");
+const PHASE_WARN = 10;                                 // [s] before an automatic switch
+const PHASE_TEXT = { out: "REEL-OUT <small>· fly figure-eights, powered</small>",
+                     in: "REEL-IN <small>· climb to the zenith, depowered</small>" };
+let shownPhase = null;
+function updatePhase(o) {
+  const easy = mode === "easy";
+  const ph = o.launching ? null : easy ? o.phase : o.cycle.phase;
+  if (inMenu || run.over || !ph) { phaseEl.style.display = "none"; shownPhase = ph; return; }
+  phaseEl.style.display = "";
+  if (shownPhase && ph !== shownPhase)
+    toast(ph === "out" ? "<b>Reel-out</b>: power up and fly figure-eights across the wind"
+                       : "<b>Reel-in</b>: the kite depowers; fly up toward the zenith and keep it there", 4);
+  shownPhase = ph;
+  let cls = ph, html = PHASE_TEXT[ph];
+  const pump = sim.cmd.pump;
+  if (!easy) {
+    // Hard: nothing switches by itself; advise where the optimum turns
+    const [lIn, lOut] = switchLengths();
+    if (ph === "out" && o.L >= lOut) {
+      cls = "soon"; html = `Time to reel in <small>· the optimum turns at ${lOut.toFixed(0)} m: depower (↓), reel in (S), climb</small>`;
+    } else if (ph === "in" && o.L <= lIn) {
+      cls = "soon"; html = `Time to reel out <small>· the optimum turns at ${lIn.toFixed(0)} m: power up (↑), reel out (W)</small>`;
+    }
+  } else if (pump.autoSwitch) {
+    const tLeft = ph === "out" ? (pump.lengthOut - o.L) / Math.max(o.vWinch, 0.3)
+                               : (o.L - pump.lengthIn) / Math.max(-o.vWinch, 0.3);
+    if (tLeft < PHASE_WARN) {
+      cls = "soon";
+      html = ph === "out" ? `REEL-IN in ${Math.max(tLeft, 0).toFixed(0)} s <small>· climb toward the zenith</small>`
+                          : `REEL-OUT in ${Math.max(tLeft, 0).toFixed(0)} s <small>· get ready to dive into figure-eights</small>`;
+    }
+  }
+  phaseEl.className = cls;
+  phaseEl.innerHTML = html;
+}
+// the tether lengths where the optimum (or the fallback) switches phase
+function switchLengths() { return sim.switchLengths(); }
+function strokeBar(o) {
+  const [lIn, lOut] = switchLengths();
+  const ph = mode === "easy" ? o.phase : o.cycle.phase;
+  const free = runLength === 0, lo = free ? o.Lmin : lIn, hi = free ? o.Lmax : lOut;
+  const at = (L) => 100 * Math.min(Math.max((L - lo) / (hi - lo), 0), 1);
+  const win = free ? `<i style="left:${at(lIn)}%;width:${at(lOut) - at(lIn)}%;background:rgba(255,255,255,0.18)"></i>` : "";
+  const marks = free ? `<u style="left:${at(lIn)}%"></u><u style="left:${at(lOut)}%"></u>` : "";
+  return `<span class="bar wide">${win}<i style="left:0;width:${at(o.L)}%;background:${ph === "in" ? "#5aa0ff" : "#5ccf7f"};opacity:0.85"></i>${marks}</span>`;
+}
+function tetherLine(o) {
+  const [lIn, lOut] = switchLengths();
+  const range = runLength === 0 ? `${o.Lmin}–${o.Lmax} m, optimum ${lIn.toFixed(0)}–${lOut.toFixed(0)}` : `${lIn.toFixed(0)}–${lOut.toFixed(0)}`;
+  return `tether   ${strokeBar(o)} ${o.L.toFixed(0)} m <span class="dim">(${range})</span>`;
+}
+function updateHud(o) {
+  updatePhase(o);
+  const c = DATA.controls, easy = mode === "easy", cy = o.cycle, pump = sim.cmd.pump;
+  const phase = o.launching ? "LAUNCH" : easy ? (o.phase === "out" ? "REEL-OUT" : "REEL-IN")
+    : cy.phase === "out" ? "reel-out" : cy.phase === "in" ? "reel-in" : "—";
+  const clock = runLength > 0 ? `⏱ ${fmtTime(runLength - o.t)}` : "free flight";
+  const cycAvg = cy.open ? (o.energy - cy.eStart) / Math.max(o.t - cy.tStart, 1e-6) : null;
+  const atLimit = o.vWinch >= DATA.winch.speed_max - 0.05;
+  const lines = [
+    `<b>${mode.toUpperCase()} · ${phase}</b>   ${clock}`,
+    `power    <b>${(o.power / 1000).toFixed(1)} kW</b>   this cycle ${cycAvg === null ? "—" : (cycAvg / 1000).toFixed(1) + " kW"}`,
+    `<span class="${o.overload ? "bad" : ""}">tension</span>  ${tensionBar(o.T)} ${(o.T / 1000).toFixed(1)} kN`,
+    tetherLine(o),
+    `height   ${o.height.toFixed(0)} m   el ${o.elevation.toFixed(0)}°   az ${o.azimuth.toFixed(0)}°`,
+    `steer    ${bar(o.us, c.steering_range[0], c.steering_range[1], true)}`,
+  ];
+  const spd = o.overspeed ? ` <span class="bad">OVERSPEED</span>` : atLimit ? ` <span class="warn">at limit</span>` : "";
+  if (easy) lines.push(`winch    ${o.vWinch.toFixed(1)} m/s${spd}`);
+  else lines.push(`depower  ${bar(o.up, c.depower_range[0], c.depower_range[1])} ${o.up.toFixed(2)} m`,
+                  `winch    ${o.vWinch.toFixed(1)} m/s (set ${sim.cmd.vWinch.toFixed(1)})${spd}`);
+  if (runLength > 0)
+    lines.push(`score    <b>${(cy.energyValid / 3600).toFixed(0)} Wh</b> · ${cy.count} cycle${cy.count === 1 ? "" : "s"}${cy.bestPower > 0 ? ` · best ${(cy.bestPower / 1000).toFixed(1)} kW` : ""}`);
+  else if (cy.last && cy.last.valid)
+    lines.push(`<span class="dim">last cycle ${(cy.last.power / 1000).toFixed(1)} kW${pctOpt(cy.last.power)} (practice, not scored)</span>`);
+  if (run.strikes) lines.push(`<span class="bad">strikes  ${"●".repeat(run.strikes)}${"○".repeat(STRIKES_MAX - run.strikes)}</span>`);
+  lines.push(`<span class="dim">Tab: details</span>`);
+  hud.innerHTML = lines.join("\n");
+
+  if (detailsOn) {
+    const aCls = o.stalled ? "bad" : (o.alphaValid ? "ok" : "warn");
+    const last = cy.last;
+    details.innerHTML =
+`<b>Details</b>   t ${o.t.toFixed(1)} s   cam ${CAM_MODES[camMode]}
+wind @${WIND_HREF} m    ${sim.cmd.windRef.toFixed(0)} m/s   at kite ${o.vw.toFixed(1)} m/s   optimum ${optPower() ? (optPower() / 1000).toFixed(2) + " kW" : "—"}
+${ghostInfo()}
+position     az ${o.azimuth.toFixed(0)}°  el ${o.elevation.toFixed(0)}°  r ${o.r.toFixed(0)} m
+kite speed   ${o.vTau.toFixed(1)} m/s   v_a ${o.va.toFixed(1)} m/s   v_r ${o.vr.toFixed(1)} m/s
+<span class="${aCls}">alpha        ${o.alphaDeg.toFixed(1)}°</span>   C_L ${o.CL.toFixed(2)}   C_D ${o.CD.toFixed(3)}
+roll         ${o.rollDeg.toFixed(0)}°   turn ${(o.turnRate * 180 / Math.PI).toFixed(0)}°/s   <span class="${Math.abs(o.betaDeg) > 30 ? "warn" : ""}">sideslip ${o.betaDeg.toFixed(0)}°</span>
+tension      kite ${(o.T / 1000).toFixed(2)} kN   ground ${(o.Tground / 1000).toFixed(2)} kN
+tether       ${o.sag >= 0 ? "sag " + o.sag.toFixed(1) : "stretch " + (-o.sag).toFixed(1)} m   rating ${(DATA.tether.force_max / 1000).toFixed(1)} kN
+steering     u_s ${o.us.toFixed(2)}   power tape ${o.up.toFixed(2)} m
+winch        ${easy ? (o.phase === "out"
+      ? `reel-out curve x${pump.scaleOut.toFixed(2)} (W/S)`
+      : `reel-in curve x${pump.scaleIn.toFixed(2)} (W/S)`) + `   depower ${pump.upOut.toFixed(2)} / ${pump.upIn.toFixed(2)} m` + (sim.optimum ? "" : " (no optimum table)")
+    : "manual"}
+${easy ? `phases       reel in at ${pump.lengthOut.toFixed(0)} m, out at ${pump.lengthIn.toFixed(0)} m\n` : ""}energy       ${(o.energy / 3600).toFixed(1)} Wh total (incl. open cycle)
+last cycle   ${last ? `${(last.power / 1000).toFixed(2)} kW · ${last.time.toFixed(0)} s · stroke ${last.stroke.toFixed(0)} m · reel-in ${(100 * last.reelInCost).toFixed(0)} %${last.valid ? "" : " · not counted"}` : "—"}
+KCU speed    ×${sim.cmd.rateScale}`;
+  }
+  let msg = "";
+  const Lmax = DATA.tether.length_max;
+  if (inMenu || run.over) msg = "";
+  else if (o.crashed) msg = `<span class="bad">CRASHED</span>${o.collapseReason ? " (" + o.collapseReason + ")" : ""} — press R to relaunch`;
+  else if (o.collapsed) msg = `<span class="bad">KITE COLLAPSED</span> — ${o.collapseReason}`;
+  else if (paused) msg = "PAUSED";
+  else if (o.launching) msg = easy ? "LAUNCHING — reel-out starts by itself" : `LAUNCHING (depowered) — power up with ↑ once airborne`;
+  else if (easy && o.phase === "out" && o.L > Lmax - 40) msg = `<span class="warn">tether ${o.L > Lmax - 1 ? "fully" : "almost fully"} out</span> — press Space to reel in`;
+  else if (easy && o.phase === "in" && o.L < 120) msg = `tether short — press Space to reel out`;
+  else if (!o.taut) msg = `<span class="warn">tether slack</span>`;
+  else if (o.stalled) msg = `<span class="bad">STALL</span>`;
+  else if (o.overload) msg = `<span class="bad">tether overload</span>`;
+  else if (o.overspeed) msg = `<span class="bad">drum overspeed</span> — the drive yields above ${(DATA.tether.force_max / 1000).toFixed(1)} kN`;
+  else if (o.saturated) msg = `<span class="warn">turn limited by lift</span>`;
+  else if (!o.alphaValid) msg = `<span class="warn">outside ROM validity</span>`;
+  status.innerHTML = msg;
+}
+
+requestAnimationFrame(frame);

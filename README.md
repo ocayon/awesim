@@ -1,0 +1,62 @@
+# AWESim
+
+A real-time, playable simulator of the TU Delft LEI-V3 pumping kite, built on
+AWETrim's reduced-order model (ROM).
+
+## Play
+
+Download [`dist/awesim.html`](dist/awesim.html) and open it in a browser (double-click).
+It is one self-contained file: no install, no server, works offline.
+A keyboard is needed.
+
+From a clone, `play.bat` serves `web/` locally and opens it (Python 3).
+
+**Modes**
+
+- **Chase the optimum**: a 5-minute scored run. You start in flight beside AWETrim's
+  optimal pumping cycle at the set wind (the ghost, `G`). Score: the net energy of
+  complete pumping cycles; each cycle shows its power as a % of the optimum.
+- **Free flight**: launch from the ground and fly as long as you like, no score.
+
+**Winch**: *Easy*: the winch and the depower follow the optimal cycle; you steer and
+switch reel-out / reel-in with `Space`. *Hard*: you set the winch speed (`W/S`) and
+the depower (`↑/↓`).
+
+Steer with `←/→` or `A/D`. `Tab` details, `C` camera, `Esc` menu, `H` help.
+
+## What is simulated
+
+- **Aerodynamics**: AWETrim's ROM of the LEI-V3 (lift and drag polynomials, depower
+  and steering laws, turn-rate law), within its identified validity range.
+- **Kite**: a point mass (wing + KCU) with the wing's attitude as a bridle pendulum
+  (KCU inertia included); stall and loss of tension end the flight.
+- **Tether**: a dynamic lumped-mass tether (XPBD), sagging and going slack.
+- **Ground station**: a speed-controlled drum, torque-limited at the 8.4 kN tether
+  rating, with the TU Delft GS1 drivetrain inertia (300.7 kg at the tether,
+  Fechner 2016): above the rating the drum is pulled faster than commanded.
+- **Wind**: AWETrim's cycle wind profile (log–power blend), set by its speed at 6 m.
+- **Kite shape**: deformed shapes from AWETrim's aerostructural identification sweep,
+  interpolated over depower and steering.
+- **Optimum**: AWETrim's quasi-steady full-cycle trajectory optimisation, free
+  reeling speed, 4–12 m/s. The game is dynamic, so the optimum is a ceiling.
+
+## Build
+
+1. Export the kite data from an AWETrim checkout (its venv has the dependencies):
+
+       python export_kite_data.py --awetrim ../AWETrim
+
+   This writes `web/kite_data.js` (ROM, limits, shapes, wind profile, optimum table
+   and ghost paths from `results/LEI-V3-KITE/optimization/power_curve_awesim`).
+
+2. Build the single file:
+
+       python build_single.py
+
+   This inlines the data, the code and three.js (`vendor/`) into `dist/awesim.html`.
+
+Debug URL options: `?mode=easy|hard&run=0|300&wind=8&warm=SECONDS&cam=0..3`.
+
+## Third-party
+
+three.js r170 (`vendor/three-0.170.0`), MIT licence, (c) the three.js authors.

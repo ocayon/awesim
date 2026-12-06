@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AWESim - LEI-V3 kite</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc4e4; font-family: ui-monospace, Consolas, monospace; }
+  #hud { position: absolute; top: 10px; left: 10px; background: rgba(10,20,30,0.72); color: #e8f0f6; padding: 10px 12px;
+         border-radius: 8px; font-size: 13px; line-height: 1.45; min-width: 270px; pointer-events: none; white-space: pre; }
+  #phase { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); padding: 7px 18px; border-radius: 20px;
+           font: 600 17px system-ui, sans-serif; color: #fff; pointer-events: none; text-align: center; white-space: nowrap;
+           box-shadow: 0 2px 10px rgba(0,0,0,0.3); display: none; }
+  #phase.out { background: rgba(46,150,80,0.92); }
+  #phase.in { background: rgba(40,110,200,0.92); }
+  #phase.soon { background: rgba(220,140,20,0.95); animation: pulse 0.8s ease-in-out infinite alternate; }
+  #phase small { font-weight: 400; opacity: 0.9; }
+  @keyframes pulse { from { transform: translateX(-50%) scale(1); } to { transform: translateX(-50%) scale(1.06); } }
+  #status { position: absolute; top: 62px; left: 50%; transform: translateX(-50%); font: 600 22px system-ui, sans-serif;
+            color: #fff; text-shadow: 0 1px 4px #000; pointer-events: none; text-align: center; }
+  #help { position: absolute; bottom: 10px; left: 10px; background: rgba(10,20,30,0.6); color: #dfe8ef; padding: 8px 12px;
+          border-radius: 8px; font-size: 12px; line-height: 1.5; pointer-events: none; }
+  .bar { display: inline-block; width: 120px; height: 9px; background: #33404c; position: relative; vertical-align: middle; border-radius: 3px; }
+  .bar > i { position: absolute; top: 0; bottom: 0; background: #6fc2ff; border-radius: 3px; }
+  .warn { color: #ffb347; } .bad { color: #ff6b6b; } .ok { color: #8fe38f; }
+  #menu { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+          background: rgba(8,16,26,0.55); font-family: system-ui, sans-serif; color: #eef4f9; z-index: 5; }
+  #menu .card { background: rgba(14,26,40,0.92); border-radius: 14px; padding: 24px 34px; width: 660px; max-height: 94vh; overflow-y: auto; box-sizing: border-box; box-shadow: 0 8px 40px rgba(0,0,0,0.4); }
+  #menu h1 { margin: 0 0 4px; font-size: 30px; letter-spacing: 0.5px; }
+  #menu .sub { margin: 0 0 22px; color: #a9bccb; font-size: 14px; }
+  #menu .modes { display: flex; gap: 14px; margin-bottom: 20px; }
+  #menu .mode { flex: 1; text-align: left; background: #1d3247; border: 2px solid #2c4862; border-radius: 10px; padding: 14px 16px;
+                color: inherit; font: inherit; cursor: pointer; }
+  #menu .mode.sel { border-color: #6fc2ff; background: #22405c; }
+  #menu .mode > b { display: block; font-size: 19px; margin-bottom: 6px; }
+  #menu .mode span { font-size: 13px; color: #c3d3e0; line-height: 1.45; }
+  #menu .mode span b { color: #fff; }
+  #menu .row { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; font-size: 15px; }
+  #menu .row button { width: 32px; height: 32px; border-radius: 8px; border: 0; background: #2c4862; color: #fff; font-size: 18px; cursor: pointer; }
+  #menu #menu-wind { min-width: 64px; text-align: center; font-weight: 600; }
+  #menu #menu-start { width: 100%; padding: 12px; font-size: 17px; font-weight: 600; border: 0; border-radius: 10px;
+                      background: #3f9be0; color: #fff; cursor: pointer; }
+  #menu .note, #results .note { margin-top: 14px; font-size: 12px; color: #8ea4b6; }
+  #menu .runs { display: flex; gap: 8px; }
+  #menu .row .runs button { width: auto; height: auto; font-size: 14px; padding: 6px 14px; border-radius: 8px; border: 2px solid #2c4862; background: #1d3247; color: inherit; font: inherit; font-size: 14px; cursor: pointer; }
+  #menu .runs button.sel { border-color: #6fc2ff; background: #22405c; }
+  #menu .profile { display: flex; gap: 16px; align-items: flex-start; margin: -8px 0 18px; padding: 10px 12px;
+                    background: #172a3c; border-radius: 10px; }
+  #menu .profile svg { flex: none; }
+  #menu .profile svg text { fill: #a9bccb; font: 10px system-ui, sans-serif; }
+  #menu-opt { font-size: 13px; line-height: 1.5; color: #c3d3e0; }
+  #mode-desc { margin: -12px 0 18px; font-size: 13px; line-height: 1.45; color: #a9bccb; }
+  #mode-desc b { color: #fff; }
+  #menu-opt b { color: #fff; }
+  .bar.wide { width: 150px; }
+  .bar > u { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: #fff; }
+  .dim { color: #8ea4b6; }
+  #details { position: absolute; top: 10px; right: 10px; background: rgba(10,20,30,0.72); color: #e8f0f6; padding: 10px 12px;
+             border-radius: 8px; font-size: 12px; line-height: 1.45; pointer-events: none; white-space: pre; }
+  #toast { position: absolute; bottom: 86px; left: 50%; transform: translateX(-50%); background: rgba(10,20,30,0.85); color: #eef4f9;
+           padding: 10px 16px; border-radius: 10px; font: 15px system-ui, sans-serif; opacity: 0; transition: opacity 0.4s; pointer-events: none; }
+  #results { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(8,16,26,0.45);
+             font-family: system-ui, sans-serif; color: #eef4f9; pointer-events: none; }
+  #results .card { background: rgba(14,26,40,0.94); border-radius: 14px; padding: 26px 34px; min-width: 460px; text-align: center; }
+  #results h2 { margin: 0 0 4px; font-size: 24px; }
+  #results .sub { margin: 0 0 12px; color: #a9bccb; font-size: 13px; }
+  #results .score { font-size: 52px; font-weight: 700; margin: 6px 0; }
+  #results .score small { font-size: 22px; color: #a9bccb; }
+</style>
+</head>
+<body>
+<div id="hud"></div>
+<div id="phase"></div>
+<div id="status"></div>
+<div id="menu" style="display:none"><div class="card">
+  <h1>AWESim</h1>
+  <p class="sub">Fly the TU Delft LEI-V3 kite: AWETrim's reduced-order model, dynamic tether, deformed shapes from the aerostructural sweep.</p>
+  <div class="modes">
+    <button class="mode sel" data-run="300"><b>Chase the optimum</b><span>A 5-minute scored run. You start in flight beside AWETrim's optimal cycle (the ghost) and pump cycle after cycle; each cycle shows how close you got (% of optimum).</span></button>
+    <button class="mode" data-run="0"><b>Free flight</b><span>Launch from the ground and fly as long as you like: launching, figure-eights, pumping, parking at the zenith. No score; the wind can be changed in flight (<b>+/−</b>).</span></button>
+  </div>
+  <div class="row">Winch <span class="runs"><button data-mode="easy" class="sel">Easy · automatic</button><button data-mode="hard">Hard · manual</button></span></div>
+  <div id="mode-desc"></div>
+  <div class="row">Wind at <span id="menu-href">6</span> m <button id="menu-wind-down">−</button><span id="menu-wind">8 m/s</span><button id="menu-wind-up">+</button>
+    <span style="color:#8ea4b6;font-size:13px">from behind you</span></div>
+  <div class="profile"><svg id="menu-profile" width="210" height="170"></svg><div id="menu-opt"></div></div>
+  <div class="row">Optimum <span class="runs"><button data-ghost="1" class="sel">Show the ghost</button><button data-ghost="0">Hide it</button></span>
+    <span style="color:#8ea4b6;font-size:13px">G in flight</span></div>
+  <button id="menu-start">Start (Enter)</button>
+  <div class="note">Steer with ←/→ or A/D. Fly figure-eights across the wind while reeling out, then climb toward the zenith and reel in. Score: the net energy of complete pumping cycles (at least 50 m stroke, tether reeled back in). In Hard, three strikes (overload or drum overspeed) end the run; Easy only warns of overloads. Esc returns here.</div>
+</div></div>
+<div id="details" style="display:none"></div>
+<div id="toast"></div>
+<div id="results" style="display:none"></div>
+<div id="help">
+  <b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; <b>W/S</b> winch reel out / in &nbsp; <b>X</b> stop winch<br>
+  <b>+/−</b> wind &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>Space</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help
+</div>
+<script src="kite_data.js"></script>
+<script src="physics.js"></script>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module" src="game.js"></script>
+</body>
+</html>
