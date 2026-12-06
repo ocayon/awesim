@@ -5,7 +5,9 @@ AWETrim's reduced-order model (ROM).
 
 ## Play
 
-Download [`dist/awesim.html`](dist/awesim.html) and open it in a browser (double-click).
+**Online: https://ocayon.github.io/awesim/**
+
+Or download [`dist/awesim.html`](dist/awesim.html) and open it in a browser (double-click).
 It is one self-contained file: no install, no server, works offline.
 A keyboard is needed.
 
