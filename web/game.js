@@ -490,7 +490,7 @@ function selectGhost(on) {
 
 // The wind profile of the set wind (speed over height) with the band of
 // heights the optimal cycle flies in, and the optimum's key numbers.
-const PROFILE_TOP = 400;                               // [m] plotted height
+const PROFILE_TOP = 420;                               // [m] plotted height
 function windProfileText() {
   const W = DATA.wind || { model: "log", z0: 0.1, height_ref: 10 };
   return W.model === "explog"
@@ -514,6 +514,12 @@ function drawWindProfile(wind) {
   let s = "";
   if (gh) s += `<rect x="${L}" y="${Y(gh.max)}" width="${W - L - R}" height="${Y(gh.min) - Y(gh.max)}" fill="rgba(92,207,127,0.16)"/>` +
     `<text x="${W - R - 2}" y="${Y(gh.max) + 11}" text-anchor="end">optimum flies here</text>`;
+  // the optimizer's height band
+  const band = DATA.optimum?.height_band;
+  if (band && typeof band[0] === "number")
+    for (const [z, lab] of [[band[0], `min ${band[0]} m`], [band[1], `max ${band[1]} m`]])
+      s += `<line x1="${L}" x2="${W - R}" y1="${Y(z)}" y2="${Y(z)}" stroke="#ff8a5c" stroke-dasharray="4 3"/>` +
+           `<text x="${W - R - 2}" y="${Y(z) - 3}" text-anchor="end" style="fill:#ff8a5c">${lab}</text>`;
   for (let z = 0; z <= PROFILE_TOP; z += 100) s += `<line x1="${L}" x2="${W - R}" y1="${Y(z)}" y2="${Y(z)}" stroke="#2c4862"/><text x="${L - 4}" y="${Y(z) + 3}" text-anchor="end">${z}</text>`;
   for (let v = 0; v <= vMax; v += vMax > 12 ? 4 : 2) s += `<text x="${X(v)}" y="${H - B + 13}" text-anchor="middle">${v}</text>`;
   const pts = [];
@@ -528,7 +534,9 @@ function drawWindProfile(wind) {
   if (O && k >= 0 && Math.abs(O.wind[k] - wind) < 0.01) {
     html += `<br><b>AWETrim optimum</b> · <b>${(O.power[k] / 1000).toFixed(1)} kW</b> · cycle ${O.cycle_time[k].toFixed(0)} s · tether ${O.length_min[k].toFixed(0)}–${O.length_max[k].toFixed(0)} m` +
       ` · reel-out ${O.reel_out_speed[k].toFixed(1)} m/s at ${(O.reel_out_tension[k] / 1000).toFixed(1)} kN, reel-in ${(-O.reel_in_speed[k]).toFixed(1)} m/s at ${(O.reel_in_tension[k] / 1000).toFixed(1)} kN` +
-      ` · flies ${gh.min.toFixed(0)}–${gh.max.toFixed(0)} m high <span class="dim">(quasi-steady: a ceiling, not fully reachable)</span>`;
+      ` · flies ${gh.min.toFixed(0)}–${gh.max.toFixed(0)} m high` +
+      (O.height_band && typeof O.height_band[0] === "number" ? ` (allowed ${O.height_band[0]}–${O.height_band[1]} m, dashed)` : "") +
+      ` <span class="dim">(quasi-steady: a ceiling, not fully reachable)</span>`;
   } else if (O) {
     html += `<br><span class="dim">No AWETrim optimum at this wind (computed for ${O.wind[0]}–${O.wind[O.wind.length - 1]} m/s): the ghost and Easy use the nearest.</span>`;
   }
@@ -540,7 +548,9 @@ function startOpts(wind) {
   if (runLength === 0) return { windRef: wind, launch: true };
   if (!GHOSTS.length) return { windRef: wind };
   const g = GHOSTS[ghostWindIndex(wind)], p = g.xyz.slice(0, 3), q = g.xyz.slice(3, 6);
-  return { windRef: wind, startPos: p, startVel: q.map((x, i) => (x - p[i]) / g.dt), depower: g.depower[0] };
+  // the drum at the optimum's mean reel-out speed (its cycle starts with the drum nearly stopped)
+  const vOut = sim.optimum ? sim.optimum.at("reel_out_speed", wind) : undefined;
+  return { windRef: wind, startPos: p, startVel: q.map((x, i) => (x - p[i]) / g.dt), depower: g.depower[0], vWinch: vOut };
 }
 function startSim(wind) {
   sim.cmd.vWinch = 0;
@@ -686,6 +696,25 @@ function bar(x, lo, hi, centred) {
   const style = centred ? `left:${Math.min(f, 0.5) * 100}%;width:${Math.abs(f - 0.5) * 100}%` : `left:0;width:${f * 100}%`;
   return `<span class="bar"><i style="${style}"></i></span>`;
 }
+// reeling speed: from the top reel-in speed to past the top reel-out speed
+// (overspeed), filled from zero; marks at zero and the top reel-out speed,
+// and in Hard the commanded speed
+const WINCH_BAR_TOP = 6;                               // [m/s] right end of the bar
+function winchBar(o) {
+  const lo = DATA.winch.speed_min, hi = WINCH_BAR_TOP, at = (v) => 100 * Math.min(Math.max((v - lo) / (hi - lo), 0), 1);
+  const v = o.vWinch, col = o.overspeed ? "#ff6b6b" : v >= 0 ? "#5ccf7f" : "#5aa0ff";
+  const set = mode === "hard" ? `<u style="left:${at(sim.cmd.vWinch)}%;background:#ffe27a"></u>` : "";
+  return `<span class="bar wide"><i style="left:${Math.min(at(0), at(v))}%;width:${Math.abs(at(v) - at(0))}%;background:${col}"></i>` +
+         `<u style="left:${at(0)}%;opacity:0.5"></u><u style="left:${at(DATA.winch.speed_max)}%;background:#ff8a5c"></u>${set}</span>`;
+}
+// depower (power-tape length): powered on the left; marks at the optimum's
+// reel-out and reel-in settings at the set wind
+function depowerBar(o) {
+  const [lo, hi] = DATA.controls.depower_range, at = (u) => 100 * Math.min(Math.max((u - lo) / (hi - lo), 0), 1);
+  const p = sim.cmd.pump;
+  return `<span class="bar wide"><i style="left:0;width:${at(o.up)}%;background:#c9a2ff"></i>` +
+         `<u style="left:${at(p.upOut)}%;background:#5ccf7f"></u><u style="left:${at(p.upIn)}%;background:#5aa0ff"></u></span>`;
+}
 function tensionBar(T) {
   const Tmax = DATA.tether.force_max, hi = 1.25 * Tmax, f = Math.min(Math.max(T, 0) / hi, 1);
   const col = T > Tmax ? "#ff6b6b" : T > 0.8 * Tmax ? "#ffb347" : "#6fc2ff";
@@ -757,14 +786,14 @@ function updateHud(o) {
     `<b>${mode.toUpperCase()} · ${phase}</b>   ${clock}`,
     `power    <b>${(o.power / 1000).toFixed(1)} kW</b>   this cycle ${cycAvg === null ? "—" : (cycAvg / 1000).toFixed(1) + " kW"}`,
     `<span class="${o.overload ? "bad" : ""}">tension</span>  ${tensionBar(o.T)} ${(o.T / 1000).toFixed(1)} kN`,
-    tetherLine(o),
-    `height   ${o.height.toFixed(0)} m   el ${o.elevation.toFixed(0)}°   az ${o.azimuth.toFixed(0)}°`,
-    `steer    ${bar(o.us, c.steering_range[0], c.steering_range[1], true)}`,
   ];
   const spd = o.overspeed ? ` <span class="bad">OVERSPEED</span>` : atLimit ? ` <span class="warn">at limit</span>` : "";
-  if (easy) lines.push(`winch    ${o.vWinch.toFixed(1)} m/s${spd}`);
-  else lines.push(`depower  ${bar(o.up, c.depower_range[0], c.depower_range[1])} ${o.up.toFixed(2)} m`,
-                  `winch    ${o.vWinch.toFixed(1)} m/s (set ${sim.cmd.vWinch.toFixed(1)})${spd}`);
+  lines.push(`winch    ${winchBar(o)} ${o.vWinch >= 0 ? " " : ""}${o.vWinch.toFixed(1)} m/s${easy ? "" : ` <span class="dim">(set ${sim.cmd.vWinch.toFixed(1)})</span>`}${spd}`,
+             `depower  ${depowerBar(o)} ${o.up.toFixed(2)} m`,
+             tetherLine(o),
+             `height   ${o.height.toFixed(0)} m   el ${o.elevation.toFixed(0)}°   az ${o.azimuth.toFixed(0)}°`,
+             `wind     <b>${o.vw.toFixed(1)} m/s</b> at the kite <span class="dim">(${sim.cmd.windRef} m/s at ${WIND_HREF} m)</span>`,
+             `steer    ${bar(o.us, c.steering_range[0], c.steering_range[1], true)}`);
   if (runLength > 0)
     lines.push(`score    <b>${(cy.energyValid / 3600).toFixed(0)} Wh</b> · ${cy.count} cycle${cy.count === 1 ? "" : "s"}${cy.bestPower > 0 ? ` · best ${(cy.bestPower / 1000).toFixed(1)} kW` : ""}`);
   else if (cy.last && cy.last.valid)

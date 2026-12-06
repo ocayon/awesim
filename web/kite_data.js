@@ -24340,6 +24340,10 @@ globalThis.KITE_DATA = {
      2.264
     ]
    }
+  ],
+  "height_band": [
+   50.0,
+   400.0
   ]
  }
 };

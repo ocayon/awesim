@@ -235,7 +235,7 @@
       this.axis = er.slice();          // the wing's up axis (state)
       this.axisTarget = null;
       this.T = 1000; this.Tground = 1000;
-      this.vWinch = opts.startVel ? Math.max(dot(vKite, er), 0) : 0;   // in flight: reeling out already
+      this.vWinch = opts.vWinch ?? (opts.startVel ? Math.max(dot(vKite, er), 0) : 0);   // in flight: reeling out already
       // launches are flown depowered
       this.us = 0; this.up = opts.depower ?? (this.launching ? this.data.controls.depowered : 1.95);
       this.alpha = 0.1;

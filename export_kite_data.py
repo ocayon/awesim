@@ -197,6 +197,14 @@ def _ghost_path(csv_path: Path, config_path: Path) -> dict:
             "depower": [round(float(x), 3) for x in f(up)]}
 
 
+def _height_band(config_path: Path) -> list:
+    """The height limits [m] the optimizer enforced on the path."""
+    from awetrim.utils.defaults import DEFAULT_OPTI_LIMITS
+
+    override = (load_yaml(config_path)["reelout"].get("sim_parameters", {}).get("opti_limits_override") or {})
+    return [float(x) for x in (override.get("height") or DEFAULT_OPTI_LIMITS["height"])]
+
+
 def optimum_table(awetrim: Path) -> dict | None:
     """Per wind (at the cycle profile's reference height): the optimal cycle
     power and each phase's mean reel speed, tension and depower."""
@@ -206,7 +214,7 @@ def optimum_table(awetrim: Path) -> dict | None:
         return None
     rows = sorted((r for r in json.loads(state.read_text(encoding="utf-8")).values() if r.get("ok")),
                   key=lambda r: r["wind"])
-    winds, stats, ghosts = [], [], []
+    winds, stats, ghosts, bands = [], [], [], []
     for r in rows:
         trajectory = Path(r["config"]).with_suffix(".csv")
         if not trajectory.is_absolute():
@@ -217,6 +225,7 @@ def optimum_table(awetrim: Path) -> dict | None:
         winds.append(float(r["wind"]))
         stats.append(_phase_stats(trajectory))
         ghosts.append(_ghost_path(trajectory, trajectory.with_suffix(".yaml")))
+        bands.append(_height_band(trajectory.with_suffix(".yaml")))
     if not winds:
         return None
     pick = lambda phase, key: [round(st[phase][key], 4) for st in stats]
@@ -232,6 +241,9 @@ def optimum_table(awetrim: Path) -> dict | None:
         "reel_out_fit_a": [st["reel_out"]["fit_a"] for st in stats],   # [m/s per N]
         "reel_out_fit_b": [st["reel_out"]["fit_b"] for st in stats],   # [m/s]
         "ghost": ghosts,
+        # the optimizer's height band [m] (AWETrim DEFAULT_OPTI_LIMITS["height"]
+        # unless the config overrides it), the same for every wind here
+        "height_band": bands[0] if all(b == bands[0] for b in bands) else bands,
     }
 
 
