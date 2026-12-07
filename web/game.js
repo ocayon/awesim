@@ -205,7 +205,7 @@ canopyGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3
   }
   canopyGeom.setIndex(idx);
 }
-const canopy = new THREE.Mesh(canopyGeom, new THREE.MeshStandardMaterial({ color: 0x2f7fd6, side: THREE.DoubleSide, roughness: 0.7, metalness: 0 }));
+const canopy = new THREE.Mesh(canopyGeom, new THREE.MeshStandardMaterial({ color: 0xf6f6f2, side: THREE.DoubleSide, roughness: 0.75, metalness: 0 }));
 kite.add(canopy);
 
 const tubeGeom = new THREE.BufferGeometry();
@@ -218,13 +218,13 @@ tubeGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 *
   }
   tubeGeom.setIndex(idx);
 }
-const tube = new THREE.Mesh(tubeGeom, new THREE.MeshStandardMaterial({ color: 0xf2f2f2, side: THREE.DoubleSide, roughness: 0.5 }));
+const tube = new THREE.Mesh(tubeGeom, new THREE.MeshStandardMaterial({ color: 0x161616, side: THREE.DoubleSide, roughness: 0.45 }));
 kite.add(tube);
 
 // struts at the ribs (chordwise lines over the canopy)
 const strutGeom = new THREE.BufferGeometry();
 strutGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * NR * 2 * (NC - 1)), 3));
-{ const l = new THREE.LineSegments(strutGeom, new THREE.LineBasicMaterial({ color: 0x1b3f6b })); l.frustumCulled = false; kite.add(l); }
+{ const l = new THREE.LineSegments(strutGeom, new THREE.LineBasicMaterial({ color: 0x161616 })); l.frustumCulled = false; kite.add(l); }
 
 // the bridle: the wireframe's lines and tapes, node to node
 const bridleGeom = new THREE.BufferGeometry();
