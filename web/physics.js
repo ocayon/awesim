@@ -1063,12 +1063,19 @@
       const CLsym = info.CF ? info.CF[0] * Math.sin(info.alpha) - info.CF[2] * Math.cos(info.alpha) : 1;
       this.negLiftTime = CLsym < 0 ? (this.negLiftTime || 0) + dt : 0;
       if (!this.collapsed && !this.launching) {
+        // the immediate collapse COLLAPSE_GRID_MARGIN past the grids only for
+        // the free kite after a break (it runs away within a few steps
+        // there); tethered, a short skid past the grid is ridden out
+        const free = this.broken !== null;
+        const farBeta = free && (info.beta < ax.beta[0] - gm || info.beta > ax.beta[nb - 1] + gm);
+        const farAlphaLow = free && info.alpha < ax.alpha[0] - gm;
+        const farAlphaHigh = free && info.alpha > ax.alpha[na - 1] + gm;
         const reason =
-          this.betaOutTime > COLLAPSE_CLAMP_TIME || info.beta < ax.beta[0] - gm || info.beta > ax.beta[nb - 1] + gm ? "flew out of the window (sideslip)" :
+          this.betaOutTime > COLLAPSE_CLAMP_TIME || farBeta ? "flew out of the window (sideslip)" :
           this.lowAirspeedTime > VA_MIN_TIME ? "no airspeed" :
-          this.alphaLowTime > COLLAPSE_CLAMP_TIME || info.alpha < ax.alpha[0] - gm ? "front collapse (alpha too low)" :
+          this.alphaLowTime > COLLAPSE_CLAMP_TIME || farAlphaLow ? "front collapse (alpha too low)" :
           this.negLiftTime > COLLAPSE_CLAMP_TIME ? "front collapse (negative lift)" :
-          this.alphaHighTime > COLLAPSE_CLAMP_TIME || info.alpha > ax.alpha[na - 1] + gm ? "deep stall (alpha past the tables)" : "";
+          this.alphaHighTime > COLLAPSE_CLAMP_TIME || farAlphaHigh ? "deep stall (alpha past the tables)" : "";
         if (reason) { this.collapsed = true; this.collapseReason = reason; }
       }
 
