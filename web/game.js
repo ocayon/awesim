@@ -123,12 +123,26 @@ function updateStreaks(centre, dt) {
 }
 
 // tether (polyline, sags when slack)
+// After a break: two pieces, the drum's and the one the kite carries off.
 const TETHER_N = 120;   // smooth curve through the physics nodes
-const tetherGeom = new THREE.BufferGeometry();
-tetherGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * TETHER_N), 3));
-const tether = new THREE.Line(tetherGeom, new THREE.LineBasicMaterial({ color: 0x222222 }));
-tether.frustumCulled = false;   // its points move every frame; never cull it
-scene.add(tether);
+const tetherMat = new THREE.LineBasicMaterial({ color: 0x222222 });
+function makeTetherLine() {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * TETHER_N), 3));
+  const line = new THREE.Line(g, tetherMat);
+  line.frustumCulled = false;   // its points move every frame; never cull it
+  scene.add(line);
+  return line;
+}
+const tether = makeTetherLine(), tetherTop = makeTetherLine();
+function drawTether(line, nodes) {
+  line.visible = nodes.length >= 2;
+  if (!line.visible) return;
+  const tp = line.geometry.attributes.position.array;
+  const curve = new THREE.CatmullRomCurve3(nodes.map((n) => V(n)));
+  curve.getSpacedPoints(TETHER_N - 1).forEach((q, i) => tp.set([q.x, q.y, q.z], 3 * i));
+  line.geometry.attributes.position.needsUpdate = true;
+}
 
 // trail
 const TRAIL_N = 2400;
@@ -314,6 +328,7 @@ const CAM_MODES = ["pilot", "pilot wide", "chase", "orbit"];
 let firstFrame = true, orbitInit = false, zbCentre = [0, 0, 1];
 const orbitOffset = new THREE.Vector3(-20, -20, 6);
 // debug URL options: ?model=6dof (rigid-body kite) &warm=SECONDS (pre-simulate) &cam=0..3 &off=x,y,z (orbit offset) &fov=DEG &us=STEERING
+// &brk=SECONDS (tether break during the warm-up)
 const params = new URLSearchParams(location.search);
 if (params.has("cam")) { camMode = +params.get("cam"); orbit.enabled = CAM_MODES[camMode] === "orbit"; }
 if (params.has("off")) orbitOffset.fromArray(params.get("off").split(",").map(Number));
@@ -338,7 +353,8 @@ window.addEventListener("keydown", (e) => {
       else pump.scaleIn = Math.max(pump.scaleIn / 1.1, 0.5);
       break;
     case "x": if (!easy) sim.cmd.vWinch = 0; break;
-    case " ": if (easy && !sim.launching && !run.over) sim.setPhase(sim.phase === "out" ? "in" : "out"); else if (!easy && !run.over) paused = !paused; break;
+    case "b": breakLine(!e.shiftKey); break;
+    case " ": if (easy && !sim.launching && !run.over && sim.broken === null) sim.setPhase(sim.phase === "out" ? "in" : "out"); else if (!easy && !run.over) paused = !paused; break;
     case "p": if (!run.over) paused = !paused; break;
     case "escape": showMenu(); break;
     case "+": case "=": case "-": case "_":
@@ -357,6 +373,22 @@ window.addEventListener("resize", () => {
   camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
+
+// Training: break the tether. B: the weak link at the KCU; Shift+B: a rupture
+// somewhere along the line (the kite carries the piece above it off).
+// Easy: the ground station trips the drum by itself and the depower is
+// yours (↑/↓); Hard: stopping the drum (X) is yours too.
+function breakLine(atKcu) {
+  if (run.over || paused || sim.crashed || sim.broken !== null) return;
+  const N = globalThis.KitePhysics.N_SEG;
+  const seg = atKcu ? N - 1 : 1 + Math.floor(Math.random() * (N - 2));
+  const left = sim.L * (N - 1 - seg) / N;              // line the kite carries off
+  sim.breakTether(seg);
+  toast(`<span class="bad">${atKcu ? "Weak link released at the KCU" : `Tether ruptured — the kite carries ${left.toFixed(0)} m of line`}</span> · ` +
+        (mode === "easy" ? "the ground station trips the drum; steer the kite down clear of people, ↑/↓ power / depower"
+                         : "stop the drum (<b>X</b>), then steer the kite down clear of people") +
+        ` <span class="dim">(free flight is outside the ${MODEL === "6dof" ? "6-DOF tables' grids" : "ROM's identification"}: qualitative)</span>`, 9);
+}
 
 function relaunch() {
   startSim(sim.cmd.windRef);
@@ -420,17 +452,28 @@ function updateRun(o, dtSim) {
       : `<span class="warn">Cycle not counted</span>: ${c.why}`);
   }
   if (run.strikes >= STRIKES_MAX) endRun("Three strikes: the ground station tripped");
+  else if (o.crashed && o.landing) endRun("Kite down after the tether break", landingText(o));
   else if (o.crashed) endRun("Crashed" + (o.collapseReason ? ` (${o.collapseReason})` : ""));
-  else if (runLength > 0 && o.t >= runLength) endRun("Time");
+  else if (runLength > 0 && o.t >= runLength && o.broken === null) endRun("Time");   // after a break: until the kite is down
 }
-function endRun(reason) {
+// where and how the free kite came down, and how fast the drum was stopped
+function landingText(o) {
+  const l = o.landing;
+  const drum = o.winchStopTime !== null ? `drum stopped ${o.winchStopTime.toFixed(1)} s after the break`
+    : `<span class="bad">drum still running</span> (${o.vWinch.toFixed(1)} m/s)`;
+  return `Touched down <b>${l.distance.toFixed(0)} m</b> from the ground station (${l.x.toFixed(0)} m downwind, ${Math.abs(l.y).toFixed(0)} m to the ${l.y >= 0 ? "left" : "right"}), ` +
+    `${l.time.toFixed(0)} s after the break · ${l.speed.toFixed(1)} m/s over the ground, ${l.airspeed.toFixed(1)} m/s airspeed, sinking ${l.sink.toFixed(1)} m/s` +
+    `${o.collapsed ? ` · <span class="bad">collapsed</span> (${o.collapseReason})` : ""} · ${drum}`;
+}
+function endRun(reason, detail = "") {
   run.over = true; run.reason = reason;
   const cy = sim.cycle, score = cy.energyValid / 3600;
+  const extra = detail ? `<p>${detail}</p>` : "";
   if (runLength === 0) {                              // free flight: nothing scored
     results.innerHTML = `<div class="card">
 <h2>${reason}</h2>
 <p class="sub">${mode.toUpperCase()} · free flight · wind ${sim.cmd.windRef} m/s at ${WIND_HREF} m · ${fmtTime(sim.t)} flown</p>
-<p class="note"><b>R</b> launch again · <b>Esc</b> menu</p></div>`;
+${extra}<p class="note"><b>R</b> launch again · <b>Esc</b> menu</p></div>`;
     results.style.display = "";
     return;
   }
@@ -443,7 +486,7 @@ function endRun(reason) {
   results.innerHTML = `<div class="card">
 <h2>${reason}</h2>
 <p class="sub">${mode.toUpperCase()} · ${runName} · wind ${sim.cmd.windRef} m/s at ${WIND_HREF} m · ${fmtTime(sim.t)} flown</p>
-<div class="score">${score.toFixed(0)} <small>Wh</small></div>
+${extra}<div class="score">${score.toFixed(0)} <small>Wh</small></div>
 <p>${cy.count} valid cycle${cy.count === 1 ? "" : "s"}${cy.count ? ` · average ${(cy.energyValid / Math.max(cyclesTime(cy), 1) / 1000).toFixed(2)} kW${pctOpt(cy.energyValid / Math.max(cyclesTime(cy), 1))}` : ""}${cy.bestPower > 0 ? ` · best cycle ${(cy.bestPower / 1000).toFixed(2)} kW${pctOpt(cy.bestPower)}` : ""}${run.strikes ? ` · ${run.strikes} overload strike${run.strikes > 1 ? "s" : ""}` : ""}</p>
 <p>${record && score > 0 ? `<b class="ok">New record</b>${best ? ` (was ${best.score.toFixed(0)} Wh)` : ""}` : best ? `Record: ${best.score.toFixed(0)} Wh` : "No record yet: complete a pumping cycle to score."}</p>
 <p class="note"><b>R</b> fly again · <b>Esc</b> menu</p></div>`;
@@ -464,10 +507,10 @@ let menuWind = 8;
 const HELP = {
   easy: `<b>EASY</b> · automatic winch and depower<br>
 <b>←/→</b> or <b>A/D</b> steer &nbsp; <b>Space</b> switch phase: reel-out ↔ reel-in &nbsp; <b>W/S</b> more / less force (this phase)<br>
-<b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
+<b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
   hard: `<b>HARD</b> · manual winch and depower<br>
 <b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; <b>W/S</b> winch reel out / in &nbsp; <b>X</b> stop winch<br>
-<b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>Space</b>/<b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
+<b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>Space</b>/<b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
 };
 const MODE_TEXT = {
   easy: "<b>Easy</b>: the winch and the depower follow AWETrim's optimal cycle at the wind (reel-out on its force–speed line, reel-in at its tension). You steer and switch reel-out ↔ reel-in with <b>Space</b>.",
@@ -598,7 +641,13 @@ document.getElementById("menu-start").addEventListener("click", () => startGame(
 // debug URL options ?mode=easy|hard &warm=SECONDS skip the entry screen
 if (params.has("run")) selectRun(+params.get("run"));   // 0: free flight
 if (params.has("mode") || params.has("warm")) startGame(params.get("mode") || "hard", +(params.get("wind") || 8), false);
-if (params.has("warm")) { const n = +params.get("warm") * 240; for (let i = 0; i < n; i++) { if (holdSteer !== null) sim.cmd.us = holdSteer; sim.step(1 / 240); } }
+// &brk=SECONDS: break the tether then (weak link; &brk=-SECONDS: a rupture along the line)
+const brk = params.has("brk") ? +params.get("brk") : null;
+if (params.has("warm")) { const n = +params.get("warm") * 240; for (let i = 0; i < n; i++) {
+  if (holdSteer !== null) sim.cmd.us = holdSteer;
+  if (brk !== null && sim.t >= Math.abs(brk)) breakLine(brk >= 0);
+  sim.step(1 / 240);
+} }
 if (inMenu) showMenu();
 
 function readInputs() {
@@ -607,7 +656,7 @@ function readInputs() {
   // +u_s turns the kite left as seen by the pilot
   sim.cmd.us = (left ? c.steering_range[1] : 0) + (right ? c.steering_range[0] : 0);
   if (holdSteer !== null && !left && !right) sim.cmd.us = holdSteer;
-  if (mode === "easy") return;                       // the auto winch sets the depower
+  if (mode === "easy" && !sim.tripped) return;       // the auto winch sets the depower (until it trips)
   if (keys.has("arrowup")) sim.cmd.up = c.depower_range[0];
   else if (keys.has("arrowdown")) sim.cmd.up = c.depower_range[1];
   else sim.cmd.up = sim.up;
@@ -656,11 +705,10 @@ function frame(now) {
   updateKiteShape(sim.up, sim.us);
 
   // tether: smooth curve through the simulated nodes (drum -> kite)
-  const tp = tetherGeom.attributes.position.array;
-  const curve = new THREE.CatmullRomCurve3(sim.nodes.map((n) => V(n)));
-  curve.getSpacedPoints(TETHER_N - 1).forEach((q, i) => tp.set([q.x, q.y, q.z], 3 * i));
-  tetherGeom.attributes.position.needsUpdate = true;
-  updateGuide(sim.L);
+  const j = sim.broken;
+  drawTether(tether, j === null ? sim.nodes : sim.nodes.slice(0, j + 1));
+  drawTether(tetherTop, j === null ? [] : sim.nodes.slice(j + 1));
+  if (j === null) updateGuide(sim.L);                  // after a break the window stays where it was
   updateGhost(o);
   updateWindsock();
 
@@ -745,7 +793,7 @@ let shownPhase = null;
 function updatePhase(o) {
   const easy = mode === "easy";
   const ph = o.launching ? null : easy ? o.phase : o.cycle.phase;
-  if (inMenu || run.over || !ph) { phaseEl.style.display = "none"; shownPhase = ph; return; }
+  if (inMenu || run.over || !ph || o.broken !== null) { phaseEl.style.display = "none"; shownPhase = ph; return; }
   phaseEl.style.display = "";
   if (shownPhase && ph !== shownPhase)
     toast(ph === "out" ? "<b>Reel-out</b>: power up and fly figure-eights across the wind"
@@ -792,7 +840,7 @@ function tetherLine(o) {
 function updateHud(o) {
   updatePhase(o);
   const c = DATA.controls, easy = mode === "easy", cy = o.cycle, pump = sim.cmd.pump;
-  const phase = o.launching ? "LAUNCH" : easy ? (o.phase === "out" ? "REEL-OUT" : "REEL-IN")
+  const phase = o.broken !== null ? "TETHER BROKEN" : o.launching ? "LAUNCH" : easy ? (o.phase === "out" ? "REEL-OUT" : "REEL-IN")
     : cy.phase === "out" ? "reel-out" : cy.phase === "in" ? "reel-in" : "—";
   const clock = runLength > 0 ? `⏱ ${fmtTime(runLength - o.t)}` : "free flight";
   const cycAvg = cy.open ? (o.energy - cy.eStart) / Math.max(o.t - cy.tStart, 1e-6) : null;
@@ -845,6 +893,12 @@ KCU speed    ×${sim.cmd.rateScale}`;
   else if (o.crashed) msg = `<span class="bad">CRASHED</span>${o.collapseReason ? " (" + o.collapseReason + ")" : ""} — press R to relaunch`;
   else if (o.collapsed) msg = `<span class="bad">KITE COLLAPSED</span> — ${o.collapseReason}`;
   else if (paused) msg = "PAUSED";
+  else if (o.broken !== null) {
+    const where = `height ${o.height.toFixed(0)} m, ${Math.hypot(sim.pos[0], sim.pos[1]).toFixed(0)} m from the ground station`;
+    const drumOn = easy ? !o.tripped : Math.abs(o.vWinch) > 0.05;
+    msg = `<span class="bad">TETHER BROKEN</span> — ` + (drumOn ? (easy ? "the ground station is tripping the drum" : "stop the drum (X)")
+      : `drum stopped · steer the kite down clear of people${easy ? " (↑/↓ power / depower)" : ""}`) + ` · ${where}`;
+  }
   else if (o.launching) msg = easy ? "LAUNCHING — reel-out starts by itself" : `LAUNCHING (depowered) — power up with ↑ once airborne`;
   else if (easy && o.phase === "out" && o.L > Lmax - 40) msg = `<span class="warn">tether ${o.L > Lmax - 1 ? "fully" : "almost fully"} out</span> — press Space to reel in`;
   else if (easy && o.phase === "in" && o.L < 120) msg = `tether short — press Space to reel out`;

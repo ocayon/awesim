@@ -51,6 +51,7 @@
   const ITERATIONS = 2;                   // constraint sweeps per substep
   const E_TETHER = 132e9;                 // [Pa] AWETrim's default
   const CD_TETHER = 1.1;                  // cross-flow drag coefficient
+  const MU_GROUND = 0.5;                  // friction of the line on the grass (a guess)
   // Ground station, automatic winch (generic controllers, no drivetrain model):
   //  * reel-out: force-speed curve v = sqrt(T_ground / k): the kite pulls
   //    harder, the drum pays out faster. T ~ v^2 is the shape of the
@@ -120,6 +121,15 @@
   const LAUNCH_CLEAR = 12;                // [m] the launch ends above this height ...
   const LAUNCH_MAX_TIME = 10;             // [s] ... or after this long
   const COLLAPSE_CLAMP_TIME = 0.25;       // [s] 6dof: alpha below / beta past the coefficient grids this long: collapse
+  // Tether break (training): one segment's constraint is removed. The kite
+  // flies on with the piece above the break (none for the weak link at the
+  // KCU), the drum keeps the piece below. The free kite is the slack-tether
+  // glide of the same model: the ROM outside its identification (tension
+  // below min_tether_force_n, the turn law from tethered flight), so its
+  // flight after the break is qualitative. 6dof: the rigid body flies on
+  // under its aerodynamics, gravity and KCU drag; it leaves the coefficient
+  // grids (clamped, then collapsed), qualitative too.
+  const BREAK_DETECT_TIME = 0.5;          // [s] auto winch: the ground station detects the lost line and trips the drum
 
   // ---------- small vector helpers ----------
   const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -603,6 +613,10 @@
       this.cycle = { phase: null, open: false, tStart: 0, eStart: 0, Lstart: 0, Lpeak: 0, eOut: 0, eIn: 0,
         last: null, count: 0, closed: 0, energyValid: 0, validTime: 0, bestPower: 0 };
       this.gust = 0;
+      // tether break: the cut segment, per-segment rest lengths from then on,
+      // the drum trip, the touchdown
+      this.broken = null; this.lens = null; this.tBreak = 0; this.tripped = false;
+      this.winchStopTime = null; this.landing = null;
       if (this.rb) this.reset6dof(pos, vKite);
       this.out = {};
       if (opts.startVel && this.cmd.winchMode === "auto") this.startReelOut();
@@ -643,6 +657,23 @@
     }
     get nodes() { return this.x; }
 
+    // Break the tether at segment `seg` (0: at the drum, N_SEG - 1: the weak
+    // link at the KCU). The rest lengths freeze; from then on the drum reels
+    // only the piece below the break, and this.L is that piece's length.
+    breakTether(seg = N_SEG - 1) {
+      if (this.broken !== null || this.crashed) return;
+      const j = clamp(Math.round(seg), 0, N_SEG - 1), l0 = this.L / N_SEG;
+      this.lens = new Float64Array(N_SEG).fill(l0);
+      this.broken = j; this.tBreak = this.t;
+      this.L = j * l0;
+      this.Lfloor = Math.min(TETHER_MIN, this.L);   // a short drum piece may already be under the drum's stop
+    }
+    // rest length of segment j
+    segLength(j) {
+      if (this.broken === null) return this.L / N_SEG;
+      return j < this.broken ? this.L / this.broken : this.lens[j];
+    }
+
     // Pumping (auto winch): switch phase and (de)power the kite.
     setPhase(phase) {
       this.upOver = 0;
@@ -668,7 +699,7 @@
     // next start of reel-out after a reel-in.
     updateCycle(power, dt) {
       const cy = this.cycle;
-      if (this.launching) return;
+      if (this.launching || this.broken !== null) return;
       const v = this.vWinch;
       const p = this.cmd.winchMode === "auto" ? this.phase
         : v > CYCLE_PHASE_SPEED ? "out" : v < -CYCLE_PHASE_SPEED ? "in" : cy.phase;
@@ -714,7 +745,11 @@
       this.up = approach(this.up, clamp(cmd.up, c.depower_range[0], c.depower_range[1]), c.depower_rate * cmd.rateScale * dt);
       let vSet = pull && cmd.vWinch === 0 ? LAUNCH_PULL_SPEED : cmd.vWinch;
       this.forceActive = null;
-      if (!this.launching && cmd.winchMode === "auto") {
+      // after a break the auto winch trips once it has detected the lost line:
+      // the drum brakes to a stop and the depower is the pilot's
+      if (this.broken !== null && cmd.winchMode === "auto" && this.t - this.tBreak >= BREAK_DETECT_TIME) this.tripped = true;
+      if (this.tripped) vSet = 0;
+      else if (!this.launching && cmd.winchMode === "auto") {
         const pc = cmd.pump;
         if (pc.autoSwitch) {
           if (this.phase === "out" && this.L >= pc.lengthOut) this.setPhase("in");
@@ -852,9 +887,7 @@
       const Fb = mul(add(Faero, FgWing), -1);              // bridle load on the wing (output)
 
       // --- tether + kite on substeps ---
-      this.L = clamp(this.L + this.vWinch * dt, TETHER_MIN, d.tether.length_max);
-      // the drum stops at the tether-length limits
-      if ((this.L >= d.tether.length_max && this.vWinch > 0) || (this.L <= TETHER_MIN && this.vWinch < 0)) { this.vWinch = 0; this.vInt = 0; }
+      this.reelTether(dt);
       const vBefore = this.v[N_SEG].slice();
       this.simulateTether(dt, FkiteExt);
       const aRaw = mul(sub(this.v[N_SEG], vBefore), 1 / dt);
@@ -870,7 +903,7 @@
       const power = this.Tground * this.vWinch;
       this.energy += power * dt;
       this.updateCycle(power, dt);
-      if (this.pos[2] < 1.5) this.crashed = true;
+      this.checkTouchdown(vaN);
 
       // --- loss of flight ---
       this.slackTime = this.T > SLACK_TENSION ? 0 : this.slackTime + dt;
@@ -906,7 +939,38 @@
         stalled: this.alpha > d.rom.params.angle_of_attack_stall,
         overload: this.T > d.tether.force_max,
         va_vec: va, Fbridle: Fb, er: etNew, heading: this.h,
+        ...this.breakOut(),
       };
+    }
+
+    // ---------- bookkeeping shared by both kite models ----------
+    // The drum reels the tether (after a break only the piece below it; none
+    // if cut at the drum) and stops at the tether-length limits; after a break,
+    // when the drum came to a stop.
+    reelTether(dt) {
+      const d = this.data;
+      const Lmin = this.broken === null ? TETHER_MIN : this.Lfloor;
+      if (this.broken !== 0) this.L = clamp(this.L + this.vWinch * dt, Lmin, d.tether.length_max);
+      // the drum stops at the tether-length limits
+      if ((this.L >= d.tether.length_max && this.vWinch > 0) || (this.L <= Lmin && this.vWinch < 0)) { this.vWinch = 0; this.vInt = 0; }
+      if (this.broken !== null && this.winchStopTime === null && Math.abs(this.vWinch) < 0.05) this.winchStopTime = this.t - this.tBreak;
+    }
+    // The kite (bridle point) below 1.5 m ends the flight; after a break,
+    // where and how it came down (airspeed: the model's).
+    checkTouchdown(airspeed) {
+      if (this.pos[2] < 1.5) {
+        this.crashed = true;
+        if (this.broken !== null) {
+          const vk = this.v[N_SEG];
+          this.landing = { speed: norm(vk), airspeed, sink: -vk[2], distance: Math.hypot(this.pos[0], this.pos[1]),
+                           x: this.pos[0], y: this.pos[1], time: this.t - this.tBreak };
+        }
+      }
+    }
+    // the tether-break fields of out
+    breakOut() {
+      return { broken: this.broken, tripped: this.tripped, sinceBreak: this.broken === null ? null : this.t - this.tBreak,
+        winchStopTime: this.winchStopTime, landing: this.landing };
     }
 
     // ---------- 6dof: the rigid-body kite ----------
@@ -967,15 +1031,14 @@
       const FaW = mat3vec(R, info.Faero);
 
       // --- tether + body on substeps ---
-      this.L = clamp(this.L + this.vWinch * dt, TETHER_MIN, d.tether.length_max);
-      if ((this.L >= d.tether.length_max && this.vWinch > 0) || (this.L <= TETHER_MIN && this.vWinch < 0)) { this.vWinch = 0; this.vInt = 0; }
+      this.reelTether(dt);
       this.simulateTether(dt, null, rb);
 
       this.t += dt;
       const power = this.Tground * this.vWinch;
       this.energy += power * dt;
       this.updateCycle(power, dt);
-      if (this.pos[2] < 1.5) this.crashed = true;
+      this.checkTouchdown(info.va);
 
       // --- loss of flight: slack, airspeed, and the tables' edges. Outside the
       //     grids the tables clamp and flag; below the alpha grid (front
@@ -1025,38 +1088,46 @@
         va_vec: vaVec, Fbridle: mul(add(FaW, [0, 0, -mWingNodes * G]), -1), er: et, heading: unit(perp(ex, et)),
         model: "6dof", q: rb.q.slice(), omega: rb.omega.slice(),
         clamped: info.clamped, clampedAxes: STATIC_AXES.filter((_, i) => info.staticMask & (1 << i)),
+        ...this.breakOut(),
       };
     }
 
     // XPBD: inner nodes with weight and drag, kite with its own forces,
     // segments that only pull; node 0 pinned at the drum.
     // 6dof: node N is the rigid body's bridle point, not a particle; the top
-    // segment is an XPBD rigid-body constraint (RigidKite.solveDistance).
+    // segment is an XPBD rigid-body constraint (RigidKite.solveDistance). After
+    // a break the cut segment's constraint is skipped: cut at the top (the weak
+    // link), the body flies free and node N only follows its bridle point.
     simulateTether(dt, FkiteExt, rb = null) {
-      const N = N_SEG, x = this.x, v = this.v;
-      const l0 = this.L / N;
-      const mNode = this.tetherMassPerM * l0;
+      const N = N_SEG, x = this.x, v = this.v, cut = this.broken;
+      const l0 = []; for (let j = 0; j < N; j++) l0.push(this.segLength(j));
+      // each node carries half of the segments on either side (the cut one's
+      // halves stay with its two ends)
+      const mNode = [0]; for (let i = 1; i < N; i++) mNode.push(this.tetherMassPerM * (l0[i - 1] + l0[i]) / 2);
       // segment drag (cross-flow, local wind), half to each end node; fixed over the step
       const Fn = []; for (let i = 0; i <= N; i++) Fn.push([0, 0, 0]);
       for (let j = 0; j < N; j++) {
+        if (j === cut) continue;
         const xa = x[j], xb = x[j + 1];
         const seg = sub(xb, xa), len = norm(seg), e = len > 1e-9 ? mul(seg, 1 / len) : [0, 0, 1];
         const mid = mul(add(xa, xb), 0.5), vmid = mul(add(v[j], v[j + 1]), 0.5);
         const vaS = perp(sub(this.wind(mid[2]), vmid), e);
-        const f = mul(vaS, 0.5 * airDensity(mid[2]) * CD_TETHER * this.data.tether.diameter * l0 * norm(vaS));
+        const f = mul(vaS, 0.5 * airDensity(mid[2]) * CD_TETHER * this.data.tether.diameter * l0[j] * norm(vaS));
         Fn[j] = add(Fn[j], mul(f, 0.5)); Fn[j + 1] = add(Fn[j + 1], mul(f, 0.5));
       }
-      const mKite = this.m + mNode / 2;
-      const invM = [0]; for (let i = 1; i < N; i++) invM.push(1 / mNode); invM.push(rb ? 0 : 1 / mKite);
+      // ROM: node N is the kite with the top half-segment; 6dof: the body (no particle mass)
+      const mKite = this.m + this.tetherMassPerM * l0[N - 1] / 2;
+      const invM = [0]; for (let i = 1; i < N; i++) invM.push(1 / mNode[i]); invM.push(rb ? 0 : 1 / mKite);
       const acc = [[0, 0, 0]];
       for (let i = 1; i <= N; i++) {
-        const F = i === N ? (rb ? [0, 0, 0] : add(FkiteExt, Fn[N])) : add(Fn[i], [0, 0, -mNode * G]);
+        const F = i === N ? (rb ? [0, 0, 0] : add(FkiteExt, Fn[N])) : add(Fn[i], [0, 0, -mNode[i] * G]);
         acc.push(mul(F, invM[i]));
       }
-      if (rb) rb.addBridleForce(Fn[N]);                    // the top half-segment's drag, at the bridle point
+      // the top half-segment's drag, at the bridle point (none once the top segment is cut)
+      if (rb && cut !== N - 1) rb.addBridleForce(Fn[N]);
       const nFree = rb ? N - 1 : N;                        // particles integrated here
       const hs = dt / SUBSTEPS;
-      const alphaT = (l0 / this.EA) / (hs * hs);           // XPBD compliance / h^2
+      const alphaT = l0.map((l) => (l / this.EA) / (hs * hs));   // XPBD compliance / h^2
       let fTop = [0, 0, 0], tBot = 0;
       const lam = new Float64Array(N);
       for (let s = 0; s < SUBSTEPS; s++) {
@@ -1071,18 +1142,19 @@
           const down = it % 2 === 0;   // alternate sweep direction
           for (let jj = 0; jj < N; jj++) {
             const j = down ? N - 1 - jj : jj;
+            if (j === cut) continue;                         // broken
             const ia = j, ib = j + 1;
             if (rb && ib === N) {
-              const dl = rb.solveDistance(x[ia], invM[ia], l0, lam[j], alphaT, true);
+              const dl = rb.solveDistance(x[ia], invM[ia], l0[j], lam[j], alphaT[j], true);
               if (dl !== 0) { lam[j] += dl; x[ia] = sub(x[ia], mul(rb.nC, dl * invM[ia])); x[N] = rb.bridlePoint(); }
               continue;
             }
             const dvec = sub(x[ib], x[ia]), len = norm(dvec);
             if (len < 1e-9) continue;
-            const Cc = len - l0;
+            const Cc = len - l0[j];
             if (Cc <= 0 && lam[j] === 0) continue;           // rope: no push
             const n = mul(dvec, 1 / len);
-            let dl = (-Cc - alphaT * lam[j]) / (invM[ia] + invM[ib] + alphaT);
+            let dl = (-Cc - alphaT[j] * lam[j]) / (invM[ia] + invM[ib] + alphaT[j]);
             if (lam[j] + dl > 0) dl = -lam[j];               // tension only (lambda <= 0)
             lam[j] += dl;
             x[ia] = sub(x[ia], mul(n, dl * invM[ia]));
@@ -1093,7 +1165,13 @@
         for (let i = 1; i < N; i++) if (x[i][2] < 0.02) x[i][2] = 0.02;
         for (let i = 1; i <= nFree; i++) v[i] = mul(sub(x[i], prev[i]), 1 / hs);
         if (rb) { rb.updateVelocities(hs); x[N] = rb.bridlePoint(); v[N] = rb.bridleVelocity(); }
-        for (let i = 1; i < N; i++) if (x[i][2] <= 0.02) v[i] = [0, 0, Math.max(v[i][2], 0)];
+        // on the grass: Coulomb friction on the line's weight (sticks when
+        // slow; a line dragged along the ground slides instead of anchoring)
+        const dvFric = MU_GROUND * G * hs;
+        for (let i = 1; i < N; i++) if (x[i][2] <= 0.02) {
+          const vh = Math.hypot(v[i][0], v[i][1]), f = vh > dvFric ? 1 - dvFric / vh : 0;
+          v[i] = [v[i][0] * f, v[i][1] * f, Math.max(v[i][2], 0)];
+        }
         // tensions: -lambda / h^2 along the segment
         const nTop = unit(sub(x[N - 1], x[N]));
         fTop = add(fTop, mul(nTop, -lam[N - 1] / (hs * hs)));

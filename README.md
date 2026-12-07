@@ -26,6 +26,17 @@ the depower (`↑/↓`).
 
 Steer with `←/→` or `A/D`. `Tab` details, `C` camera, `Esc` menu, `H` help.
 
+**Tether break (training)**: `B` releases the weak link at the KCU, `Shift+B` ruptures
+the tether somewhere along its length (the kite carries the piece above the break).
+In *Easy* the ground station trips the drum and the depower becomes yours; in *Hard*
+you stop the drum (`X`) yourself. Steer the free kite down clear of people; the run
+ends at touchdown with where, how fast and how quickly the drum was stopped. The free
+kite is the same model gliding without a tether, outside the ROM's identification
+(tension below its validity, turn-rate law from tethered flight): qualitative. With
+`?model=6dof` the free kite is the rigid body under its aerodynamics, gravity and KCU
+drag alone; it soon leaves the coefficient tables' grids (clamped, then collapsed:
+tumbling drag and rate damping), so its fall is qualitative too.
+
 ## What is simulated
 
 - **Aerodynamics**: AWETrim's ROM of the LEI-V3 (lift and drag polynomials, depower
@@ -36,7 +47,8 @@ Steer with `←/→` or `A/D`. `Tab` details, `C` camera, `Esc` menu, `H` help.
   rigid body (6 DOF, quaternion attitude) with AWETrim's 6-DOF force and moment
   tables (`kite_6dof_coeffs.json`, from the aerostructural sweep), the KCU's drag and
   the tether attached at the bridle point. The ROM stays the default.
-- **Tether**: a dynamic lumped-mass tether (XPBD), sagging and going slack.
+- **Tether**: a dynamic lumped-mass tether (XPBD), sagging and going slack, with
+  friction where it lies on the grass; it can break (weak link or rupture).
 - **Ground station**: a speed-controlled drum, torque-limited at the 8.4 kN tether
   rating, with the TU Delft GS1 drivetrain inertia (300.7 kg at the tether,
   Fechner 2016): above the rating the drum is pulled faster than commanded.
@@ -64,14 +76,15 @@ Steer with `←/→` or `A/D`. `Tab` details, `C` camera, `Esc` menu, `H` help.
 
    This inlines the data, the code and three.js (`vendor/`) into `dist/awesim.html`.
 
-Debug URL options: `?mode=easy|hard&run=0|300&wind=8&warm=SECONDS&cam=0..3&model=rom|6dof`.
+Debug URL options: `?mode=easy|hard&run=0|300&wind=8&warm=SECONDS&cam=0..3&model=rom|6dof`;
+`&brk=SECONDS` breaks the tether during the warm-up (the weak link; `-SECONDS`: a rupture).
 
 ## Tests
 
 Headless, plain Node.js (LTS, no npm packages): the scripts load `web/kite_data.js` and
 `web/physics.js` into a `vm` context, as the browser runs them.
 
-    node tests/test_rigid6dof.mjs      # frames, quaternions, XPBD rigid-body link, pendulum
+    node tests/test_rigid6dof.mjs      # frames, quaternions, XPBD rigid-body link, pendulum, tether break
     node tests/check_coeffs6dof.mjs    # 6-DOF tables reproduce the file's check_points (1e-9)
     node tests/run_shared_cases.mjs    # shared cases with awes-dynamics (tests/shared_cases/)
     node tests/bench_6dof.mjs          # time per 240 Hz step (target < 1 ms, budget 4.17 ms)
