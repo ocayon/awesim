@@ -103,6 +103,7 @@
   const CYCLE_PHASE_SPEED = 0.2;          // [m/s] manual winch: |v| that marks reel-out / reel-in
   const BRIDLE_LENGTH = 10.35;            // [m] KCU to the wing's CG (system.yaml), the axis pendulum's length
   const ALPHA_PAST_STALL = 8 * Math.PI / 180;   // alpha cap past the ROM's stall angle
+  const START_HOLD_TIME = 1.5;            // [s] in-flight start: reel speed held while the tether settles
   const TETHER_MIN = 20;                  // [m] the drum stops reeling in here
   const LAUNCH_TETHER = 100;              // [m] tether out at launch
   const LAUNCH_HEIGHT = 2;                // [m] KCU height at launch
@@ -229,12 +230,16 @@
       this.L = r;
       this.x = []; this.v = [];
       for (let i = 0; i <= N_SEG; i++) { const s = i / N_SEG; this.x.push(mul(pos, s)); this.v.push(mul(vKite, s)); }
-      this.Ftether = mul(er, -1000);   // tether force on the kite, last step
+      const T0 = opts.tension ?? 1000;  // in flight: the optimum's reel-out tension
+      // in flight, Easy holds the start reel speed while the tether settles (it
+      // starts straight and unloaded) before the force-speed line takes over
+      this.holdUntil = opts.startVel ? START_HOLD_TIME : 0;
+      this.Ftether = mul(er, -T0);     // tether force on the kite, last step
       this.FkcuDrag = [0, 0, 0];
       this.aKite = [0, 0, 0];          // kite acceleration (filtered), for the KCU inertia
       this.axis = er.slice();          // the wing's up axis (state)
       this.axisTarget = null;
-      this.T = 1000; this.Tground = 1000;
+      this.T = T0; this.Tground = T0;
       this.vWinch = opts.vWinch ?? (opts.startVel ? Math.max(dot(vKite, er), 0) : 0);   // in flight: reeling out already
       // launches are flown depowered
       this.us = 0; this.up = opts.depower ?? (this.launching ? this.data.controls.depowered : 1.95);
@@ -387,7 +392,7 @@
             vCurve = Math.sqrt(Math.max(Tc, 0) / pc.curveK);
             this.forceActive = Math.min(pc.curveK * vCurve * vCurve * pc.scaleOut, cap);
           }
-          vSet = vCurve;
+          vSet = this.t < this.holdUntil ? this.vWinch : vCurve;
           this.vInt = this.vWinch;
           // in overspeed or overload the KCU depowers what the drive cannot take (PI)
           const over = Math.max(this.vWinch - d.winch.speed_max, (this.Tfilt - cap) / OVERLOAD_AS_SPEED);

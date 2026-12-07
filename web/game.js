@@ -550,7 +550,8 @@ function startOpts(wind) {
   const g = GHOSTS[ghostWindIndex(wind)], p = g.xyz.slice(0, 3), q = g.xyz.slice(3, 6);
   // the drum at the optimum's mean reel-out speed (its cycle starts with the drum nearly stopped)
   const vOut = sim.optimum ? sim.optimum.at("reel_out_speed", wind) : undefined;
-  return { windRef: wind, startPos: p, startVel: q.map((x, i) => (x - p[i]) / g.dt), depower: g.depower[0], vWinch: vOut };
+  return { windRef: wind, startPos: p, startVel: q.map((x, i) => (x - p[i]) / g.dt), depower: g.depower[0], vWinch: vOut,
+           tension: sim.optimum ? sim.optimum.at("reel_out_tension", wind) : undefined };
 }
 function startSim(wind) {
   sim.cmd.vWinch = 0;
