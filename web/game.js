@@ -299,7 +299,13 @@ function updateKiteShape(up, us) {
 }
 
 // ---------------- simulation ----------------
-const sim = new KiteSim(DATA, { windRef: 8, launch: true });
+// kite model: ?model=6dof flies the rigid-body 6-DOF kite (needs KITE_DATA.coeffs6dof), else the ROM
+const MODEL = (() => {
+  const m = new URLSearchParams(location.search).get("model");
+  if (m === "6dof" && !DATA.coeffs6dof) { console.warn("?model=6dof: the kite data has no coeffs6dof, flying the ROM"); return "rom"; }
+  return m === "6dof" ? "6dof" : "rom";
+})();
+const sim = new KiteSim(DATA, { windRef: 8, launch: true, model: MODEL });
 let paused = false, camMode = 1, helpVisible = true;   // default: pilot wide
 // game modes: "easy" = automatic winch (force curve) and depower, the player
 // switches the pumping phase; "hard" = manual winch speed and depower.
@@ -307,7 +313,7 @@ let mode = "easy", inMenu = true;
 const CAM_MODES = ["pilot", "pilot wide", "chase", "orbit"];
 let firstFrame = true, orbitInit = false, zbCentre = [0, 0, 1];
 const orbitOffset = new THREE.Vector3(-20, -20, 6);
-// debug URL options: ?warm=SECONDS (pre-simulate) &cam=0..3 &off=x,y,z (orbit offset) &fov=DEG &us=STEERING
+// debug URL options: ?model=6dof (rigid-body kite) &warm=SECONDS (pre-simulate) &cam=0..3 &off=x,y,z (orbit offset) &fov=DEG &us=STEERING
 const params = new URLSearchParams(location.search);
 if (params.has("cam")) { camMode = +params.get("cam"); orbit.enabled = CAM_MODES[camMode] === "orbit"; }
 if (params.has("off")) orbitOffset.fromArray(params.get("off").split(",").map(Number));
@@ -612,6 +618,7 @@ const DT = 1 / 240;
 let acc = 0, last = performance.now();
 const camPos = new THREE.Vector3(-20, 0, 2), camLook = new THREE.Vector3();
 const basis = new THREE.Matrix4();
+const FRD_TO_SHAPE = new THREE.Quaternion(0, 1, 0, 0);   // pi about y: (x, y, z) -> (-x, y, -z)
 
 function frame(now) {
   requestAnimationFrame(frame);
@@ -627,18 +634,25 @@ function frame(now) {
   if (!o.er) { renderer.render(scene, camera); return; }
   const p = V(sim.pos);
 
-  // kite attitude: z along the bridle (away from the tether), x from leading to
-  // trailing edge: the airflow turned onto the heading (keeps the pitch, shows sideslip)
-  const vaR = vec.dot(o.va_vec, o.er);
-  const vaT = vec.norm(vec.sub(o.va_vec, vec.mul(o.er, vaR)));
-  const flowOnHeading = vec.sub(vec.mul(o.er, vaR), vec.mul(o.heading, Math.max(vaT, 1)));
-  const zb = o.collapsed ? vec.unit(vec.add(o.er, vec.mul(o.heading, 0.8))) : vec.unit(o.er);   // the wing axis (bridle line)
-  const xa = vec.unit(vec.sub(flowOnHeading, vec.mul(zb, vec.dot(flowOnHeading, zb))));
-  const yb = vec.cross(zb, xa);
-  basis.makeBasis(V(xa), V(yb), V(zb));
-  zbCentre = zb;
+  if (o.q) {
+    // 6dof: the body attitude q (FRD -> world); the shapes' frame (x from leading
+    // to trailing edge, z up the bridle) is FRD turned by pi about its y axis
+    kite.quaternion.set(o.q[1], o.q[2], o.q[3], o.q[0]).multiply(FRD_TO_SHAPE);
+    zbCentre = o.er;
+  } else {
+    // kite attitude: z along the bridle (away from the tether), x from leading to
+    // trailing edge: the airflow turned onto the heading (keeps the pitch, shows sideslip)
+    const vaR = vec.dot(o.va_vec, o.er);
+    const vaT = vec.norm(vec.sub(o.va_vec, vec.mul(o.er, vaR)));
+    const flowOnHeading = vec.sub(vec.mul(o.er, vaR), vec.mul(o.heading, Math.max(vaT, 1)));
+    const zb = o.collapsed ? vec.unit(vec.add(o.er, vec.mul(o.heading, 0.8))) : vec.unit(o.er);   // the wing axis (bridle line)
+    const xa = vec.unit(vec.sub(flowOnHeading, vec.mul(zb, vec.dot(flowOnHeading, zb))));
+    const yb = vec.cross(zb, xa);
+    basis.makeBasis(V(xa), V(yb), V(zb));
+    zbCentre = zb;
+    kite.quaternion.setFromRotationMatrix(basis);
+  }
   kite.position.copy(p);
-  kite.quaternion.setFromRotationMatrix(basis);
   updateKiteShape(sim.up, sim.us);
 
   // tether: smooth curve through the simulated nodes (drum -> kite)
