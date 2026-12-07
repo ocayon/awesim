@@ -1,0 +1,136 @@
+// RigidKite (web/physics.js) without the real coefficient file: the frame map
+// from awes-dynamics, quaternion helpers, the XPBD rigid-body constraint, a
+// pendulum on a rigid link (energy, constraint, static tension); with the
+// file (KITE_DATA.coeffs6dof): a short KiteSim flight.
+//
+//   node tests/test_rigid6dof.mjs [--data web/kite_data.js]
+import { loadPhysics, constantCoeffs, stepLink, report, fmt } from "./lib.mjs";
+
+const { KitePhysics: K, KITE_DATA } = loadPhysics({ seed: 1 });
+const { mat3vec, mat3Tvec, mat3mul, quatToMat, matToQuat, quatNormalize } = K.mat;
+const { dot, cross, norm, sub, add, mul } = K.vec;
+const failures = [];
+const check = (ok, msg) => { if (!ok) failures.push(msg); };
+const G = 9.81;
+
+// --- frame map: X = y_ad, Y = x_ad, Z = -z_ad, a proper rotation ---
+const M = K.AD_TO_WORLD;
+const MtM = mat3mul([M[0], M[3], M[6], M[1], M[4], M[7], M[2], M[5], M[8]], M);
+check(MtM.every((x, i) => Math.abs(x - [1, 0, 0, 0, 1, 0, 0, 0, 1][i]) < 1e-15), "AD_TO_WORLD is not orthonormal");
+const det = M[0] * (M[4] * M[8] - M[5] * M[7]) - M[1] * (M[3] * M[8] - M[5] * M[6]) + M[2] * (M[3] * M[7] - M[4] * M[6]);
+check(det === 1, `AD_TO_WORLD: det ${det}, not a proper rotation`);
+const eq = (a, b) => a.every((x, i) => Math.abs(x - b[i]) < 1e-15);
+check(eq(mat3vec(M, [0, 1, 0]), [1, 0, 0]), "the wind (y_ad) must map to world +x (downwind)");
+check(eq(mat3vec(M, [0, 0, 1]), [0, 0, -1]), "down (z_ad) must map to world -z");
+check(eq(mat3vec(M, [1, 0, 0]), [0, 1, 0]), "x_ad must map to world +y");
+check(eq(cross(mat3vec(M, [1, 0, 0]), mat3vec(M, [0, 1, 0])), mat3vec(M, [0, 0, 1])), "the map must keep handedness");
+
+// --- quaternions ---
+for (let k = 0; k < 20; k++) {
+  const q = quatNormalize([Math.cos(k), Math.sin(2 * k), Math.cos(3 * k + 1), Math.sin(k + 2)]);
+  const q2 = matToQuat(quatToMat(q)), s = Math.sign(q[0]) || 1;
+  check(q.every((x, i) => Math.abs(s * x - q2[i]) < 1e-12), `quaternion round trip ${k}`);
+  const R = quatToMat(q), RtR = mat3mul([R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]], R);
+  check(RtR.every((x, i) => Math.abs(x - [1, 0, 0, 0, 1, 0, 0, 0, 1][i]) < 1e-12), "quatToMat not orthonormal");
+}
+
+// --- loads are frame-invariant: a state given in awes-dynamics frames, mapped
+//     to the world, gives the body loads computed in awes-dynamics frames ---
+{
+  const C = [-0.1, 0.05, -0.9, 0.01, 0.02, -0.005];
+  const cg = [-0.07, 0, -3.59];
+  const co = K.makeCoeffs6dof(constantCoeffs({ C, cg, kcu: { cd_area_axial: 0.2, cd_area_broadside: 0.5 } }));
+  const rb = new K.RigidKite(co);
+  const ang = 0.3, Rad = [Math.cos(ang), -Math.sin(ang), 0, Math.sin(ang), Math.cos(ang), 0, 0, 0, 1];   // body -> ad
+  const pAd = [10, 150, -100], vAd = [20, -3, 2], omega = [0, 0, 0];
+  const wAd = [0, 9, 0];                                         // uniform wind along y_ad
+  rb.setState({ p: mat3vec(M, pAd), v: mat3vec(M, vAd), R: mat3mul(M, Rad), omega });
+  const env = { wind: () => mat3vec(M, wAd), rho: 1.2, g: G, up: 1.5, us: 0, collapsed: false };
+  const L = rb.loads(env);
+  // expected, in awes-dynamics frames (z down, gravity +z)
+  const vab = mat3Tvec(Rad, sub(vAd, wAd)), va = norm(vab), qS = 0.5 * 1.2 * va * va * 20;
+  const Fg = mat3Tvec(Rad, [0, 0, rb.m * G]);
+  const vAx = [0, 0, vab[2]], vPerp = [vab[0], vab[1], 0];
+  const Fk = mul(add(mul(vAx, 0.2 * Math.abs(vab[2])), mul(vPerp, 0.5 * norm(vPerp))), -0.6);
+  const Fexp = add(add(mul(C.slice(0, 3), qS), Fg), Fk);
+  const rB = mul(cg, -1);
+  const Mexp = add(add([qS * 8 * C[3], qS * 2.5 * C[4], qS * 8 * C[5]], cross(rB, mul(C.slice(0, 3), qS))), cross(rB, Fk));
+  const eF = norm(sub(L.Fbody, Fexp)), eM = norm(sub(L.Mcg, Mexp));
+  check(eF < 1e-9 && eM < 1e-9, `frame-invariant loads: |dF| ${eF}, |dM| ${eM}`);
+  check(Math.abs(L.alpha - Math.atan2(vab[2], vab[0])) < 1e-14 && Math.abs(L.va - va) < 1e-12, "alpha / v_a in body axes");
+}
+
+// --- XPBD rigid-body correction: a small push dP at the bridle point moves
+//     it along n by w |dP| (generalized inverse mass) ---
+{
+  const co = K.makeCoeffs6dof(constantCoeffs());
+  const rb = new K.RigidKite(co);
+  rb.setState({ p: [0, 0, 100], v: [0, 0, 0], R: quatToMat(quatNormalize([0.9, 0.1, -0.2, 0.3])), omega: [0, 0, 0] });
+  const n = [0.6, 0, 0.8], eps = 1e-6;
+  const w = rb.inverseMassAt(n), x0 = rb.bridlePoint();
+  rb.applyBridleCorrection(mul(n, eps));
+  const moved = dot(sub(rb.bridlePoint(), x0), n) / eps;
+  check(Math.abs(moved - w) < 1e-5 * w, `generalized inverse mass: moved ${moved} vs w ${w}`);
+}
+
+// --- pendulum on a rigid link (no aerodynamics, no wind) ---
+function pendulum(T, substeps, iterations) {
+  const co = K.makeCoeffs6dof(constantCoeffs());
+  const rb = new K.RigidKite(co);
+  const Lk = 60, anchor = [0, 0, 0];
+  // bridle point level with the anchor, body z toward the anchor (the wing
+  // outside), x up: columns x_b = (0,0,1), y_b = (0,1,0), z_b = (-1,0,0)
+  const Rb = [0, 0, -1, 0, 1, 0, 1, 0, 0];
+  rb.setState({ R: Rb, v: [0, 0, 0], omega: [0, 0.2, 0] });
+  rb.p = sub([Lk, 0, 0], rb.bodyToWorld(rb.rB));
+  const env = { wind: () => [0, 0, 0], rho: 1.225, g: G, up: 1.5, us: 0, collapsed: false };
+  const energy = () => 0.5 * rb.m * dot(rb.v, rb.v) + 0.5 * dot(rb.omega, mat3vec(rb.I, rb.omega)) + rb.m * G * rb.p[2];
+  const E0 = energy();
+  let worstC = 0, Tsum = 0, n = 0;
+  const dt = 1 / 240;
+  for (let k = 0; k < T * 240; k++) {
+    const t = stepLink(rb, env, dt, anchor, Lk, { substeps, iterations });
+    worstC = Math.max(worstC, Math.abs(norm(rb.bridlePoint()) - Lk));
+    Tsum += t; n++;
+  }
+  return { dE: (energy() - E0) / (rb.m * G * Lk), worstC, rb };
+}
+{
+  const r = pendulum(10, 10, 2);
+  console.log(`pendulum 10 s: energy change ${fmt(100 * r.dE, 3)} % of m g L, max |C| ${fmt(r.worstC)} m`);
+  check(Math.abs(r.dE) < 0.01, `pendulum energy drift ${r.dE}`);
+  check(r.worstC < 1e-6, `pendulum constraint error ${r.worstC} m`);
+}
+// hanging at rest: tension = m g, CoM below the bridle point
+{
+  const co = K.makeCoeffs6dof(constantCoeffs());
+  const rb = new K.RigidKite(co);
+  rb.setState({ R: [1, 0, 0, 0, -1, 0, 0, 0, -1], v: [0, 0, 0], omega: [0, 0, 0] });   // body z up: CoM (z_b = -4) below
+  rb.p = sub([0, 0, -30], rb.bodyToWorld(rb.rB));
+  const env = { wind: () => [0, 0, 0], rho: 1.225, g: G, up: 1.5, us: 0, collapsed: false };
+  let T = 0;
+  for (let k = 0; k < 240; k++) T = stepLink(rb, env, 1 / 240, [0, 0, 0], 30, { tensionOnly: true });
+  check(Math.abs(T - rb.m * G) < 1e-6 * rb.m * G, `hanging tension ${T} vs m g ${rb.m * G}`);
+  check(norm(rb.omega) < 1e-9 && norm(rb.v) < 1e-9, "hanging body does not stay at rest");
+}
+
+// --- KiteSim with the coefficient file: a short flight, heading up ---
+if (KITE_DATA && KITE_DATA.coeffs6dof) {
+  const sim = new K.KiteSim(KITE_DATA, { model: "6dof", windRef: 8, tetherLength: 200, elevationDeg: 30, speed: 20, depower: 1.5, headingUp: true });
+  sim.cmd.turbulence = 0; sim.cmd.vWinch = 0;
+  let ok = true;
+  for (let k = 0; k < 10 * 240 && ok; k++) {
+    sim.step(1 / 240);
+    const o = sim.out;
+    ok = Number.isFinite(o.alphaDeg) && Number.isFinite(o.T) && !o.crashed && !o.collapsed;
+  }
+  const o = sim.out;
+  console.log(`6dof flight 10 s: h ${fmt(o.height, 1)} m, alpha ${fmt(o.alphaDeg, 2)} deg, v_a ${fmt(o.va, 1)} m/s, T ${fmt(o.T, 0)} N, |q| ${fmt(Math.hypot(...o.q), 12)}`);
+  check(ok, "6dof flight: crashed, collapsed or not finite within 10 s");
+  check(o.height > 100 && Math.abs(o.betaDeg) < 1, "6dof flight heading up: should climb and stay symmetric");
+  for (const k of ["t", "height", "r", "L", "elevation", "azimuth", "vTau", "vr", "va", "vw", "T", "Tground", "power", "energy", "alphaDeg", "CL", "CD", "rollDeg", "turnRate",
+    "us", "up", "vWinch", "betaDeg", "sag", "va_vec", "Fbridle", "er", "heading", "q", "omega", "cycle", "collapsed", "crashed", "taut", "alphaValid", "stalled", "overload", "saturated"])
+    check(k in o, `6dof out lacks '${k}'`);
+} else console.log("6dof flight: SKIP (no coeffs6dof in the kite data)");
+
+report(failures);

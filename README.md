@@ -32,6 +32,10 @@ Steer with `←/→` or `A/D`. `Tab` details, `C` camera, `Esc` menu, `H` help.
   and steering laws, turn-rate law), within its identified validity range.
 - **Kite**: a point mass (wing + KCU) with the wing's attitude as a bridle pendulum
   (KCU inertia included); stall and loss of tension end the flight.
+- **Kite, rigid body (in development, `?model=6dof`)**: wing, bridle and KCU as one
+  rigid body (6 DOF, quaternion attitude) with AWETrim's 6-DOF force and moment
+  tables (`kite_6dof_coeffs.json`, from the aerostructural sweep), the KCU's drag and
+  the tether attached at the bridle point. The ROM stays the default.
 - **Tether**: a dynamic lumped-mass tether (XPBD), sagging and going slack.
 - **Ground station**: a speed-controlled drum, torque-limited at the 8.4 kN tether
   rating, with the TU Delft GS1 drivetrain inertia (300.7 kg at the tether,
@@ -49,7 +53,10 @@ Steer with `←/→` or `A/D`. `Tab` details, `C` camera, `Esc` menu, `H` help.
        python export_kite_data.py --awetrim ../AWETrim
 
    This writes `web/kite_data.js` (ROM, limits, shapes, wind profile, optimum table
-   and ghost paths from `results/LEI-V3-KITE/optimization/power_curve_awesim`).
+   and ghost paths from `results/LEI-V3-KITE/optimization/power_curve_awesim`), and,
+   if AWETrim has it, the 6-DOF coefficient file `data/LEI-V3-KITE/kite_6dof_coeffs.json`
+   as `KITE_DATA.coeffs6dof`. To refresh only that block (plain Python, no AWETrim
+   environment): `python export_kite_data.py --coeffs6dof-only --coeffs6dof FILE`.
 
 2. Build the single file:
 
@@ -57,7 +64,21 @@ Steer with `←/→` or `A/D`. `Tab` details, `C` camera, `Esc` menu, `H` help.
 
    This inlines the data, the code and three.js (`vendor/`) into `dist/awesim.html`.
 
-Debug URL options: `?mode=easy|hard&run=0|300&wind=8&warm=SECONDS&cam=0..3`.
+Debug URL options: `?mode=easy|hard&run=0|300&wind=8&warm=SECONDS&cam=0..3&model=rom|6dof`.
+
+## Tests
+
+Headless, plain Node.js (LTS, no npm packages): the scripts load `web/kite_data.js` and
+`web/physics.js` into a `vm` context, as the browser runs them.
+
+    node tests/test_rigid6dof.mjs      # frames, quaternions, XPBD rigid-body link, pendulum
+    node tests/check_coeffs6dof.mjs    # 6-DOF tables reproduce the file's check_points (1e-9)
+    node tests/run_shared_cases.mjs    # shared cases with awes-dynamics (tests/shared_cases/)
+    node tests/bench_6dof.mjs          # time per 240 Hz step (target < 1 ms, budget 4.17 ms)
+
+`--data FILE` (or `AWESIM_KITE_DATA`) points them at another `kite_data.js`. Without
+`KITE_DATA.coeffs6dof` the 6-DOF checks are skipped. GitHub Actions runs them on every
+push (`.github/workflows/tests.yml`).
 
 ## Third-party
 
