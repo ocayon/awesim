@@ -1,7 +1,8 @@
 // RigidKite (web/physics.js) without the real coefficient file: the frame map
 // from awes-dynamics, quaternion helpers, the XPBD rigid-body constraint, a
 // pendulum on a rigid link (energy, constraint, static tension); with the
-// file (KITE_DATA.coeffs6dof): a short KiteSim flight.
+// file (KITE_DATA.coeffs6dof): a short KiteSim flight and tether breaks (weak
+// link, rupture).
 //
 //   node tests/test_rigid6dof.mjs [--data web/kite_data.js]
 import { loadPhysics, constantCoeffs, stepLink, report, fmt } from "./lib.mjs";
@@ -132,5 +133,58 @@ if (KITE_DATA && KITE_DATA.coeffs6dof) {
     "us", "up", "vWinch", "betaDeg", "sag", "va_vec", "Fbridle", "er", "heading", "q", "omega", "cycle", "collapsed", "crashed", "taut", "alphaValid", "stalled", "overload", "saturated"])
     check(k in o, `6dof out lacks '${k}'`);
 } else console.log("6dof flight: SKIP (no coeffs6dof in the kite data)");
+
+// --- tether break with the rigid body: fly 10 s (auto winch), break, 15 s more.
+//     Weak link (top segment): the body flies free (no tether force, no tether
+//     drag on it), node N follows its bridle point; rupture lower down: the
+//     body drags the piece above the break. All: finite, the drum trips, the
+//     kite ends on or above the ground without running away (it leaves the
+//     tables' grids and collapses: qualitative). Also a weak link 2 s into a
+//     crosswind start, which yaws out into sideslip at once ---
+function breakFlight(seg, { tBreak = 10, cross = false, wind = 8, us = 0 } = {}) {
+  const sim = new K.KiteSim(KITE_DATA, { model: "6dof", windRef: wind, tetherLength: 200, elevationDeg: 30, speed: 20, depower: 1.5, headingUp: !cross });
+  sim.cmd.turbulence = 0; sim.cmd.winchMode = "auto"; sim.startReelOut();
+  const rb = sim.rb, N = K.N_SEG, addBridle = rb.addBridleForce.bind(rb);
+  let bridleDrag = 0;
+  rb.addBridleForce = (F) => { bridleDrag++; addBridle(F); };
+  const r = { finite: true, maxTafter: 0, maxVaAfter: 0, maxNodeGap: 0, minNodeZ: Infinity, collapse: null, lBefore: 0, lCut: 0 };
+  for (let k = 0; k < (tBreak + 15) * 240 && !sim.crashed; k++) {
+    if (k === tBreak * 240) { r.lBefore = sim.L; sim.breakTether(seg); r.lCut = sim.L; bridleDrag = 0; }
+    sim.cmd.us = us;
+    sim.step(1 / 240);
+    const o = sim.out;
+    if (![o.height, o.alphaDeg, o.betaDeg, o.va, o.T, o.Tground, ...o.q, ...o.omega, ...sim.nodes.flat(), ...sim.v.flat()].every(Number.isFinite)) { r.finite = false; break; }
+    if (sim.broken !== null) {
+      r.maxTafter = Math.max(r.maxTafter, o.T); r.maxVaAfter = Math.max(r.maxVaAfter, o.va);
+      r.maxNodeGap = Math.max(r.maxNodeGap, norm(sub(sim.nodes[N], rb.bridlePoint())));
+      for (let i = 1; i < N; i++) r.minNodeZ = Math.min(r.minNodeZ, sim.nodes[i][2]);
+      if (o.collapsed && r.collapse === null) r.collapse = `${(o.t - tBreak).toFixed(2)} s after (${o.collapseReason})`;
+    }
+  }
+  return { ...r, sim, o: sim.out, bridleDrag };
+}
+if (KITE_DATA && KITE_DATA.coeffs6dof) {
+  const N = K.N_SEG;
+  for (const [seg, opt] of [[N - 1, {}], [10, {}], [N - 1, { tBreak: 2, cross: true, wind: 6, us: 0.05 }]]) {
+    const weak = seg === N - 1, name = (weak ? "weak link" : `rupture at segment ${seg}`) + (opt.cross ? " (crosswind, 2 s)" : "");
+    const { finite, maxTafter, maxVaAfter, maxNodeGap, minNodeZ, collapse, lBefore, lCut, sim, o, bridleDrag } = breakFlight(seg, opt);
+    console.log(`6dof ${name}: t ${fmt(o.t, 2)} s, h ${fmt(o.height, 1)} m, max T after ${fmt(maxTafter, 0)} N, max v_a after ${fmt(maxVaAfter, 1)} m/s, tripped ${o.tripped}, drum stopped ${o.winchStopTime === null ? "never" : fmt(o.winchStopTime, 2) + " s"} after, collapse ${collapse}, crashed ${o.crashed}`);
+    check(finite, `6dof ${name}: not finite`);
+    check(o.broken === seg && o.sinceBreak > 0, `6dof ${name}: out.broken ${o.broken}`);
+    check(o.tripped && o.winchStopTime !== null && Math.abs(o.vWinch) < 0.05, `6dof ${name}: the drum did not trip / stop`);
+    check(Math.abs(lCut - lBefore * seg / N) < 1e-9 * lBefore, `6dof ${name}: the drum's piece is ${lCut} m, not ${lBefore * seg / N} m`);
+    check(o.crashed ? o.height > 1 && o.landing !== null : o.height >= 1.5, `6dof ${name}: the kite ends at ${o.height} m (crashed ${o.crashed}, landing ${!!o.landing})`);
+    check(maxVaAfter < 60, `6dof ${name}: the free kite ran away (v_a up to ${maxVaAfter} m/s)`);
+    check(minNodeZ >= 0.02 - 1e-12, `6dof ${name}: a tether node went below the grass (${minNodeZ} m)`);
+    check(maxNodeGap < 1e-9, `6dof ${name}: node N left the bridle point (${maxNodeGap} m)`);
+    if (weak) {
+      check(maxTafter === 0, `6dof weak link: tether force on the free body (${maxTafter} N)`);
+      check(bridleDrag === 0, `6dof weak link: tether drag applied to the free body (${bridleDrag} steps)`);
+    } else {
+      check(maxTafter > 0, "6dof rupture: the body carries no line (no tether force)");
+      check(bridleDrag > 0, "6dof rupture: no drag of the carried line on the body");
+    }
+  }
+} else console.log("6dof tether break: SKIP (no coeffs6dof in the kite data)");
 
 report(failures);

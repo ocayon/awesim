@@ -120,7 +120,8 @@
   const LAUNCH_SPEED_FACTOR = 0.6;        // minimum speed near the ground: x local wind, + 1 m/s
   const LAUNCH_CLEAR = 12;                // [m] the launch ends above this height ...
   const LAUNCH_MAX_TIME = 10;             // [s] ... or after this long
-  const COLLAPSE_CLAMP_TIME = 0.25;       // [s] 6dof: alpha below / beta past the coefficient grids this long: collapse
+  const COLLAPSE_CLAMP_TIME = 0.25;       // [s] 6dof: alpha / beta past the coefficient grids this long: collapse
+  const COLLAPSE_GRID_MARGIN = 10 * Math.PI / 180;   // [rad] 6dof: ... or this far past them: collapse at once
   // Tether break (training): one segment's constraint is removed. The kite
   // flies on with the piece above the break (none for the weak link at the
   // KCU), the drum keeps the piece below. The free kite is the slack-tether
@@ -1008,7 +1009,7 @@
       }
       place(best ?? 0);
       this.x[N_SEG] = rb.bridlePoint(); this.v[N_SEG] = rb.bridleVelocity();
-      this.alphaLowTime = 0; this.betaOutTime = 0; this.lowAirspeedTime = 0;
+      this.alphaLowTime = 0; this.alphaHighTime = 0; this.betaOutTime = 0; this.lowAirspeedTime = 0;
       this.info6 = rb.loads(this.env6dof());
     }
 
@@ -1042,18 +1043,26 @@
 
       // --- loss of flight: slack, airspeed, and the tables' edges. Outside the
       //     grids the tables clamp and flag; below the alpha grid (front
-      //     collapse) or past the beta grid (sideslip) for COLLAPSE_CLAMP_TIME
-      //     the kite collapses. u_p, u_s, v_a outside: flagged only.
-      const ax = co.axis, nb = ax.beta.length;
+      //     collapse), above it (deep stall) or past the beta grid (sideslip)
+      //     for COLLAPSE_CLAMP_TIME the kite collapses. u_p, u_s, v_a outside:
+      //     flagged only; more than COLLAPSE_GRID_MARGIN past alpha's or
+      //     beta's grid, at once. Far outside, the body-axis coefficients held
+      //     at the grid's edge can push the kite along its airflow (negative
+      //     drag) and pitch or yaw it ever faster: the flight runs away within
+      //     a few steps. A kite flying free after a break gets there (it
+      //     pitches up into a deep stall, or yaws out into sideslip).
+      const ax = co.axis, nb = ax.beta.length, na = ax.alpha.length, gm = COLLAPSE_GRID_MARGIN;
       this.slackTime = this.T > SLACK_TENSION ? 0 : this.slackTime + dt;
       this.lowAirspeedTime = info.va < VA_MIN ? (this.lowAirspeedTime || 0) + dt : 0;
       this.alphaLowTime = info.alpha < ax.alpha[0] ? (this.alphaLowTime || 0) + dt : 0;
+      this.alphaHighTime = info.alpha > ax.alpha[na - 1] ? (this.alphaHighTime || 0) + dt : 0;
       this.betaOutTime = info.beta < ax.beta[0] || info.beta > ax.beta[nb - 1] ? (this.betaOutTime || 0) + dt : 0;
       if (!this.collapsed && !this.launching) {
         const reason =
-          this.betaOutTime > COLLAPSE_CLAMP_TIME ? "flew out of the window (sideslip)" :
+          this.betaOutTime > COLLAPSE_CLAMP_TIME || info.beta < ax.beta[0] - gm || info.beta > ax.beta[nb - 1] + gm ? "flew out of the window (sideslip)" :
           this.lowAirspeedTime > VA_MIN_TIME ? "no airspeed" :
-          this.alphaLowTime > COLLAPSE_CLAMP_TIME ? "front collapse (alpha too low)" : "";
+          this.alphaLowTime > COLLAPSE_CLAMP_TIME || info.alpha < ax.alpha[0] - gm ? "front collapse (alpha too low)" :
+          this.alphaHighTime > COLLAPSE_CLAMP_TIME || info.alpha > ax.alpha[na - 1] + gm ? "deep stall (alpha past the tables)" : "";
         if (reason) { this.collapsed = true; this.collapseReason = reason; }
       }
 
