@@ -1103,6 +1103,11 @@
       const dHat = unit(vaVec), qS = Math.max(info.qS, 1e-9);
       const Dm = dot(FaW, dHat), Lm = norm(sub(FaW, mul(dHat, Dm)));
       const aDeg = info.alpha * 180 / Math.PI;
+      // the wing's own angle of attack (the ROM's; its stall angle is on it): the tables'
+      // alpha is the rigid body's in the powered trim's frame, and depowering rotates the
+      // wing inside the body (u_p 2.5: ~12.5 deg there where the wing flies at ~0 deg)
+      const wa = (d.coeffs6dof.reference || {}).wing_alpha;
+      const alphaWing = wa ? info.alpha - interpClamped(wa.u_p, wa.offset, this.up) : info.alpha;
       const aBox = co.validity.alpha || [ax.alpha[0], ax.alpha[ax.alpha.length - 1]];
       const mWingNodes = ((d.coeffs6dof.rigid_body.mass_breakdown || {}).wing_nodes) ?? this.mWing;
       this.out = {
@@ -1122,7 +1127,8 @@
         betaDeg: info.beta * 180 / Math.PI, sag: this.L - rN,
         sideslip: this.betaOutTime > 0,                   // past the beta grid (tethered: warning only)
         alphaValid: info.alpha >= aBox[0] && info.alpha <= aBox[1],
-        stalled: info.alpha > d.rom.params.angle_of_attack_stall,
+        alphaWingDeg: alphaWing * 180 / Math.PI,
+        stalled: alphaWing > d.rom.params.angle_of_attack_stall,
         overload: this.T > d.tether.force_max,
         va_vec: vaVec, Fbridle: mul(add(FaW, [0, 0, -mWingNodes * G]), -1), er: et, heading: unit(perp(ex, et)),
         model: "6dof", q: rb.q.slice(), omega: rb.omega.slice(),

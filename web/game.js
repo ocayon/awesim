@@ -319,6 +319,15 @@ const MODEL = (() => {
   if (m === "6dof" && !DATA.coeffs6dof) { console.warn("?model=6dof: the kite data has no coeffs6dof, flying the ROM"); return "rom"; }
   return m === "6dof" ? "6dof" : "rom";
 })();
+// &rigid=NAME: a mass variant of the 6-DOF kite, the same aerodynamic tables with the
+// rigid body of KITE_DATA.rigid_body_variants[NAME] (e.g. kcu8: system.yaml's 8.4 kg KCU)
+(() => {
+  const name = new URLSearchParams(location.search).get("rigid");
+  if (!name || !DATA.coeffs6dof) return;
+  const variant = (DATA.rigid_body_variants || {})[name];
+  if (variant) DATA.coeffs6dof.rigid_body = variant;
+  else console.warn(`&rigid=${name}: no such rigid_body_variants entry, flying the file's rigid body`);
+})();
 const sim = new KiteSim(DATA, { windRef: 8, launch: true, model: MODEL });
 let paused = false, camMode = 1, helpVisible = true;   // default: pilot wide
 // game modes: "easy" = automatic winch (force curve) and depower, the player
@@ -874,7 +883,7 @@ wind @${WIND_HREF} m    ${sim.cmd.windRef.toFixed(0)} m/s   at kite ${o.vw.toFix
 ${ghostInfo()}
 position     az ${o.azimuth.toFixed(0)}°  el ${o.elevation.toFixed(0)}°  r ${o.r.toFixed(0)} m
 kite speed   ${o.vTau.toFixed(1)} m/s   v_a ${o.va.toFixed(1)} m/s   v_r ${o.vr.toFixed(1)} m/s
-<span class="${aCls}">alpha        ${o.alphaDeg.toFixed(1)}°</span>   C_L ${o.CL.toFixed(2)}   C_D ${o.CD.toFixed(3)}
+<span class="${aCls}">alpha        ${(o.alphaWingDeg ?? o.alphaDeg).toFixed(1)}°</span>   C_L ${o.CL.toFixed(2)}   C_D ${o.CD.toFixed(3)}
 roll         ${o.rollDeg.toFixed(0)}°   turn ${(o.turnRate * 180 / Math.PI).toFixed(0)}°/s   <span class="${Math.abs(o.betaDeg) > 30 ? "warn" : ""}">sideslip ${o.betaDeg.toFixed(0)}°</span>
 tension      kite ${(o.T / 1000).toFixed(2)} kN   ground ${(o.Tground / 1000).toFixed(2)} kN
 tether       ${o.sag >= 0 ? "sag " + o.sag.toFixed(1) : "stretch " + (-o.sag).toFixed(1)} m   rating ${(DATA.tether.force_max / 1000).toFixed(1)} kN
