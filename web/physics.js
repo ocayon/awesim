@@ -122,6 +122,7 @@
   const LAUNCH_MAX_TIME = 10;             // [s] ... or after this long
   const COLLAPSE_CLAMP_TIME = 0.25;       // [s] 6dof: alpha / beta past the coefficient grids this long: collapse
   const SIDESLIP_BLEND = 10 * Math.PI / 180;         // [rad] 6dof: past the beta grid, tables -> tumbling drag over this
+const DEEP_STALL_BLEND = 10 * Math.PI / 180;       // [rad] 6dof: past the top of the alpha grid, tables -> flat plate over this
   const COLLAPSE_GRID_MARGIN = 10 * Math.PI / 180;   // [rad] 6dof: ... or this far past them: collapse at once
   // Tether break (training): one segment's constraint is removed. The kite
   // flies on with the piece above the break (none for the weak link at the
@@ -455,8 +456,24 @@
         // canopy's drag and damping over SIDESLIP_BLEND past the edge; back
         // inside the grid the tables take over again (no collapse).
         const bAx = co.axis.beta, bEx = Math.max(bAx[0] - beta, beta - bAx[bAx.length - 1], 0);
-        if (bEx > 0) {
-          const w = Math.min(1, bEx / SIDESLIP_BLEND);
+        // past the top of the alpha grid (a deep, back stall): a flat plate. The
+        // force is normal to the canopy (body z) and grows as sin(alpha), and the
+        // centre of pressure stays where the table's edge has it, so the edge's
+        // CZ and Cm scale by sin(alpha) / sin(alpha_edge), and the body-x force
+        // (which held at the edge turns into negative drag) fades out. The nose-
+        // down moment stays: the tethered kite can recover; only a front collapse
+        // ends the flight.
+        const aAx = co.axis.alpha, aTop = aAx[aAx.length - 1];
+        if (alpha > aTop) {
+          const wA = Math.min(1, (alpha - aTop) / DEEP_STALL_BLEND);
+          const s = Math.max(Math.sin(alpha), 0) / Math.sin(aTop);
+          const CF = [ev.CF[0] * (1 - wA), ev.CF[1], ev.CF[2] * (1 - wA + wA * s)];
+          const CM = [ev.CM[0], ev.CM[1] * (1 - wA + wA * s), ev.CM[2]];
+          Faero = mul(CF, qS);
+          Maero = add([qS * this.b * CM[0], qS * this.c * CM[1], qS * this.b * CM[2]], cross(this.rRef, Faero));
+        }
+        const w = Math.min(1, bEx / SIDESLIP_BLEND);
+        if (w > 0) {
           Faero = add(mul(Faero, 1 - w), mul(Fdrag, w));
           Maero = add(mul(Maero, 1 - w), mul(Mdamp, w));
         }
@@ -1073,9 +1090,11 @@
       // coefficient in the symmetry plane, C_L = C_X sin(alpha) - C_Z cos(alpha)
       // (body FRD), below zero for COLLAPSE_CLAMP_TIME
       const CLsym = info.CF ? info.CF[0] * Math.sin(info.alpha) - info.CF[2] * Math.cos(info.alpha) : 1;
-      // (inside the beta grid only: past it the tables are held at the edge
-      // and blended into drag, and their lift says nothing)
-      this.negLiftTime = CLsym < 0 && this.betaOutTime === 0 ? (this.negLiftTime || 0) + dt : 0;
+      // (inside the beta grid and below the top of the alpha grid only: past
+      // them the tables are held at the edge and blended into drag, and their
+      // lift says nothing)
+      this.negLiftTime = CLsym < 0 && this.betaOutTime === 0 && this.alphaHighTime === 0
+        ? (this.negLiftTime || 0) + dt : 0;
       if (!this.collapsed && !this.launching) {
         // the immediate collapse COLLAPSE_GRID_MARGIN past the grids only for
         // the free kite after a break (it runs away within a few steps
@@ -1084,14 +1103,16 @@
         const farBeta = free && (info.beta < ax.beta[0] - gm || info.beta > ax.beta[nb - 1] + gm);
         const farAlphaLow = free && info.alpha < ax.alpha[0] - gm;
         const farAlphaHigh = free && info.alpha > ax.alpha[na - 1] + gm;
-        // sideslip past the beta grid: tethered only a warning (out.sideslip);
-        // the free kite after a break collapses
+        // sideslip past the beta grid and a deep (back) stall past the top of
+        // the alpha grid: tethered only warnings (out.sideslip, out.deepStall),
+        // the kite can recover; the free kite after a break collapses. Only a
+        // front collapse ends a tethered flight.
         const reason =
           (free && this.betaOutTime > COLLAPSE_CLAMP_TIME) || farBeta ? "flew out of the window (sideslip)" :
           this.lowAirspeedTime > VA_MIN_TIME ? "no airspeed" :
           this.alphaLowTime > COLLAPSE_CLAMP_TIME || farAlphaLow ? "front collapse (alpha too low)" :
           this.negLiftTime > COLLAPSE_CLAMP_TIME ? "front collapse (negative lift)" :
-          this.alphaHighTime > COLLAPSE_CLAMP_TIME || farAlphaHigh ? "deep stall (alpha past the tables)" : "";
+          (free && this.alphaHighTime > COLLAPSE_CLAMP_TIME) || farAlphaHigh ? "deep stall (alpha past the tables)" : "";
         if (reason) { this.collapsed = true; this.collapseReason = reason; }
       }
 
@@ -1126,6 +1147,7 @@
         saturated: false, crashed: this.crashed, collapsed: this.collapsed, collapseReason: this.collapseReason,
         betaDeg: info.beta * 180 / Math.PI, sag: this.L - rN,
         sideslip: this.betaOutTime > 0,                   // past the beta grid (tethered: warning only)
+        deepStall: this.alphaHighTime > 0,                // past the top of the alpha grid (tethered: warning only)
         alphaValid: info.alpha >= aBox[0] && info.alpha <= aBox[1],
         alphaWingDeg: alphaWing * 180 / Math.PI,
         stalled: alphaWing > d.rom.params.angle_of_attack_stall,

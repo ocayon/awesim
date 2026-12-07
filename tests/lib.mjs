@@ -37,7 +37,9 @@ export function loadPhysics({ data = kiteDataPath(), seed = null } = {}) {
 // coefficients C (6) and no rate terms, for tests that need no real tables.
 export function constantCoeffs({ C = [0, 0, 0, 0, 0, 0], mass = 30, cg = [0, 0, -4], inertia = [[900, 0, -10], [0, 800, 0], [-10, 0, 120]],
   kcu = { cd_area_axial: 0, cd_area_broadside: 0 } } = {}) {
-  const axes = { alpha: [-1, 1], beta: [-1, 1], u_p: [0, 3], u_s: [-1, 1], v_a: [0, 100] };
+  // alpha over the whole circle: past the top of the alpha grid the loads blend into
+  // stalled-canopy drag, which a constant (e.g. zero-aero) test kite must not get
+  const axes = { alpha: [-Math.PI, Math.PI], beta: [-1, 1], u_p: [0, 3], u_s: [-1, 1], v_a: [0, 100] };
   const nS = 32, nR = 16;
   const values = {}, rates = {};
   ["CX", "CY", "CZ", "Cl", "Cm", "Cn"].forEach((k, i) => { values[k] = new Array(nS).fill(C[i]); });
