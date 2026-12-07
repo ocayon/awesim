@@ -1057,11 +1057,17 @@
       this.alphaLowTime = info.alpha < ax.alpha[0] ? (this.alphaLowTime || 0) + dt : 0;
       this.alphaHighTime = info.alpha > ax.alpha[na - 1] ? (this.alphaHighTime || 0) + dt : 0;
       this.betaOutTime = info.beta < ax.beta[0] || info.beta > ax.beta[nb - 1] ? (this.betaOutTime || 0) + dt : 0;
+      // front collapse also when the canopy loses its lift: the lift
+      // coefficient in the symmetry plane, C_L = C_X sin(alpha) - C_Z cos(alpha)
+      // (body FRD), below zero for COLLAPSE_CLAMP_TIME
+      const CLsym = info.CF ? info.CF[0] * Math.sin(info.alpha) - info.CF[2] * Math.cos(info.alpha) : 1;
+      this.negLiftTime = CLsym < 0 ? (this.negLiftTime || 0) + dt : 0;
       if (!this.collapsed && !this.launching) {
         const reason =
           this.betaOutTime > COLLAPSE_CLAMP_TIME || info.beta < ax.beta[0] - gm || info.beta > ax.beta[nb - 1] + gm ? "flew out of the window (sideslip)" :
           this.lowAirspeedTime > VA_MIN_TIME ? "no airspeed" :
           this.alphaLowTime > COLLAPSE_CLAMP_TIME || info.alpha < ax.alpha[0] - gm ? "front collapse (alpha too low)" :
+          this.negLiftTime > COLLAPSE_CLAMP_TIME ? "front collapse (negative lift)" :
           this.alphaHighTime > COLLAPSE_CLAMP_TIME || info.alpha > ax.alpha[na - 1] + gm ? "deep stall (alpha past the tables)" : "";
         if (reason) { this.collapsed = true; this.collapseReason = reason; }
       }

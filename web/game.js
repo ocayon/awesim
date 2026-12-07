@@ -891,14 +891,16 @@ KCU speed    ×${sim.cmd.rateScale}`;
   const Lmax = DATA.tether.length_max;
   if (inMenu || run.over) msg = "";
   else if (o.crashed) msg = `<span class="bad">CRASHED</span>${o.collapseReason ? " (" + o.collapseReason + ")" : ""} — press R to relaunch`;
-  else if (o.collapsed) msg = `<span class="bad">KITE COLLAPSED</span> — ${o.collapseReason}`;
   else if (paused) msg = "PAUSED";
   else if (o.broken !== null) {
+    // the break outranks the collapse: the drum prompt must stay visible
     const where = `height ${o.height.toFixed(0)} m, ${Math.hypot(sim.pos[0], sim.pos[1]).toFixed(0)} m from the ground station`;
     const drumOn = easy ? !o.tripped : Math.abs(o.vWinch) > 0.05;
     msg = `<span class="bad">TETHER BROKEN</span> — ` + (drumOn ? (easy ? "the ground station is tripping the drum" : "stop the drum (X)")
+      : o.collapsed ? `drum stopped · kite collapsed (${o.collapseReason})`
       : `drum stopped · steer the kite down clear of people${easy ? " (↑/↓ power / depower)" : ""}`) + ` · ${where}`;
   }
+  else if (o.collapsed) msg = `<span class="bad">KITE COLLAPSED</span> — ${o.collapseReason}`;
   else if (o.launching) msg = easy ? "LAUNCHING — reel-out starts by itself" : `LAUNCHING (depowered) — power up with ↑ once airborne`;
   else if (easy && o.phase === "out" && o.L > Lmax - 40) msg = `<span class="warn">tether ${o.L > Lmax - 1 ? "fully" : "almost fully"} out</span> — press Space to reel in`;
   else if (easy && o.phase === "in" && o.L < 120) msg = `tether short — press Space to reel out`;
