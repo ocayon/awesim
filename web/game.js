@@ -904,6 +904,7 @@ KCU speed    ×${sim.cmd.rateScale}`;
   else if (o.launching) msg = easy ? "LAUNCHING — reel-out starts by itself" : `LAUNCHING (depowered) — power up with ↑ once airborne`;
   else if (easy && o.phase === "out" && o.L > Lmax - 40) msg = `<span class="warn">tether ${o.L > Lmax - 1 ? "fully" : "almost fully"} out</span> — press Space to reel in`;
   else if (easy && o.phase === "in" && o.L < 120) msg = `tether short — press Space to reel out`;
+  else if (o.sideslip) msg = `<span class="warn">SIDESLIP</span> — ${Math.abs(o.betaDeg).toFixed(0)}° past the tables, steer back`;
   else if (!o.taut) msg = `<span class="warn">tether slack</span>`;
   else if (o.stalled) msg = `<span class="bad">STALL</span>`;
   else if (o.overload) msg = `<span class="bad">tether overload</span>`;

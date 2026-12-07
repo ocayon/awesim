@@ -121,6 +121,7 @@
   const LAUNCH_CLEAR = 12;                // [m] the launch ends above this height ...
   const LAUNCH_MAX_TIME = 10;             // [s] ... or after this long
   const COLLAPSE_CLAMP_TIME = 0.25;       // [s] 6dof: alpha / beta past the coefficient grids this long: collapse
+  const SIDESLIP_BLEND = 10 * Math.PI / 180;         // [rad] 6dof: past the beta grid, tables -> tumbling drag over this
   const COLLAPSE_GRID_MARGIN = 10 * Math.PI / 180;   // [rad] 6dof: ... or this far past them: collapse at once
   // Tether break (training): one segment's constraint is removed. The kite
   // flies on with the piece above the break (none for the weak link at the
@@ -439,16 +440,27 @@
       const ph = this.b * om[0] / twoVa, qh = this.c * om[1] / twoVa, rh = this.b * om[2] / twoVa;
       const ev = co.evaluate(alpha, beta, env.up, env.us, va, ph, qh, rh);
       const qS = 0.5 * env.rho * va * va * this.S;
-      let Faero, Mref;
+      // collapsed canopy: tumbling drag at the CoM, rate damping, no lift
+      const Fdrag = mul(vab, -qS * CD_COLLAPSED / Math.max(va, 1e-9));
+      const Mdamp = mul([this.b * ph, this.c * qh, this.b * rh], qS * CD_COLLAPSED_6DOF_DAMPING);
+      let Faero, Maero;
       if (env.collapsed) {
-        // collapsed canopy: tumbling drag at the CoM, rate damping, no lift
-        Faero = mul(vab, -qS * CD_COLLAPSED / Math.max(va, 1e-9));
-        Mref = mul([this.b * ph, this.c * qh, this.b * rh], qS * CD_COLLAPSED_6DOF_DAMPING);
+        Faero = Fdrag; Maero = Mdamp;
       } else {
         Faero = mul(ev.CF, qS);
-        Mref = [qS * this.b * ev.CM[0], qS * this.c * ev.CM[1], qS * this.b * ev.CM[2]];
+        Maero = add([qS * this.b * ev.CM[0], qS * this.c * ev.CM[1], qS * this.b * ev.CM[2]], cross(this.rRef, Faero));
+        // past the beta grid the tables are held at its edge, where their
+        // body-axis coefficients can push the kite along its airflow and spin
+        // it up (a runaway within a second). Blend into the collapsed
+        // canopy's drag and damping over SIDESLIP_BLEND past the edge; back
+        // inside the grid the tables take over again (no collapse).
+        const bAx = co.axis.beta, bEx = Math.max(bAx[0] - beta, beta - bAx[bAx.length - 1], 0);
+        if (bEx > 0) {
+          const w = Math.min(1, bEx / SIDESLIP_BLEND);
+          Faero = add(mul(Faero, 1 - w), mul(Fdrag, w));
+          Maero = add(mul(Maero, 1 - w), mul(Mdamp, w));
+        }
       }
-      const Maero = env.collapsed ? Mref : add(Mref, cross(this.rRef, Faero));
       const Fg = mat3Tvec(R, [0, 0, -this.m * env.g]);
       // KCU drag at the bridle point (axis: body z)
       const rb = this.rB;
@@ -1070,8 +1082,10 @@
         const farBeta = free && (info.beta < ax.beta[0] - gm || info.beta > ax.beta[nb - 1] + gm);
         const farAlphaLow = free && info.alpha < ax.alpha[0] - gm;
         const farAlphaHigh = free && info.alpha > ax.alpha[na - 1] + gm;
+        // sideslip past the beta grid: tethered only a warning (out.sideslip);
+        // the free kite after a break collapses
         const reason =
-          this.betaOutTime > COLLAPSE_CLAMP_TIME || farBeta ? "flew out of the window (sideslip)" :
+          (free && this.betaOutTime > COLLAPSE_CLAMP_TIME) || farBeta ? "flew out of the window (sideslip)" :
           this.lowAirspeedTime > VA_MIN_TIME ? "no airspeed" :
           this.alphaLowTime > COLLAPSE_CLAMP_TIME || farAlphaLow ? "front collapse (alpha too low)" :
           this.negLiftTime > COLLAPSE_CLAMP_TIME ? "front collapse (negative lift)" :
@@ -1104,6 +1118,7 @@
         us: this.us, up: this.up, vWinch: this.vWinch, taut: this.T > SLACK_TENSION, launching: this.launching,
         saturated: false, crashed: this.crashed, collapsed: this.collapsed, collapseReason: this.collapseReason,
         betaDeg: info.beta * 180 / Math.PI, sag: this.L - rN,
+        sideslip: this.betaOutTime > 0,                   // past the beta grid (tethered: warning only)
         alphaValid: info.alpha >= aBox[0] && info.alpha <= aBox[1],
         stalled: info.alpha > d.rom.params.angle_of_attack_stall,
         overload: this.T > d.tether.force_max,
