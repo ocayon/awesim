@@ -1073,7 +1073,9 @@
       // coefficient in the symmetry plane, C_L = C_X sin(alpha) - C_Z cos(alpha)
       // (body FRD), below zero for COLLAPSE_CLAMP_TIME
       const CLsym = info.CF ? info.CF[0] * Math.sin(info.alpha) - info.CF[2] * Math.cos(info.alpha) : 1;
-      this.negLiftTime = CLsym < 0 ? (this.negLiftTime || 0) + dt : 0;
+      // (inside the beta grid only: past it the tables are held at the edge
+      // and blended into drag, and their lift says nothing)
+      this.negLiftTime = CLsym < 0 && this.betaOutTime === 0 ? (this.negLiftTime || 0) + dt : 0;
       if (!this.collapsed && !this.launching) {
         // the immediate collapse COLLAPSE_GRID_MARGIN past the grids only for
         // the free kite after a break (it runs away within a few steps
