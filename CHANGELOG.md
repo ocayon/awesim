@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.2.3
+
+- **Power plot**, bottom right (`E` hides it): the drum's power now over the time since
+  the cycle started, from one start of reel-out to the next, as the cycles are counted.
+  The reel-out is green, the reel-in blue (below zero), with a marker at the switch; the
+  trace starts over at each reel-out, with the previous cycle faint behind it. Lines:
+  the cycle's net mean power so far and AWETrim's optimum at the wind.
+- The winch plot (`F`) is off at the start, so the screen is less crowded.
+
 ## v1.2.2
 
 - **Gust model removed.** Until now the wind carried an undocumented gust term in
