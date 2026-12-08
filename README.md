@@ -42,8 +42,9 @@ validity, turn-rate law from tethered flight): qualitative too.
 - **Kite (default)**: wing, bridle and KCU as one rigid body (6 DOF, quaternion
   attitude) with AWETrim's 6-DOF force and moment tables (`kite_6dof_coeffs.json`,
   from the aerostructural sweep, stability derivatives in the style of Malz et al.
-  2019), the KCU's drag and the tether attached at the bridle point. `&rigid=kcu8`
-  flies the same tables with system.yaml's 8.4 kg KCU.
+  2019), the KCU's drag and the tether attached at the bridle point. The masses are
+  system.yaml's (8.4 kg KCU), as the ROM's and the optimum's; `&rigid=flown2019` flies
+  the same tables with the 2019 flights' 22 kg KCU.
 - **Kite, reduced-order (`?model=rom`)**: AWETrim's ROM of the LEI-V3 (lift and drag
   polynomials, depower and steering laws, turn-rate law) on a point mass (wing + KCU)
   with the wing's attitude as a bridle pendulum (KCU inertia included); stall and loss
@@ -77,7 +78,7 @@ validity, turn-rate law from tethered flight): qualitative too.
 
    This inlines the data, the code and three.js (`vendor/`) into `dist/awesim.html`.
 
-Debug URL options: `?mode=easy|hard&run=0|300&wind=8&warm=SECONDS&cam=0..3&model=rom|6dof&rigid=kcu8`;
+Debug URL options: `?mode=easy|hard&run=0|300&wind=8&warm=SECONDS&cam=0..3&model=rom|6dof&rigid=flown2019`;
 `&brk=SECONDS` breaks the tether during the warm-up (the weak link; `-SECONDS`: a rupture).
 
 ## Tests

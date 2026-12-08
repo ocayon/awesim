@@ -322,7 +322,8 @@ const MODEL = (() => {
   return "6dof";
 })();
 // &rigid=NAME: a mass variant of the 6-DOF kite, the same aerodynamic tables with the
-// rigid body of KITE_DATA.rigid_body_variants[NAME] (e.g. kcu8: system.yaml's 8.4 kg KCU)
+// rigid body of KITE_DATA.rigid_body_variants[NAME] (flown2019: the 2019 flights' 22 kg KCU;
+// the default is system.yaml's 8.4 kg KCU, as the ROM, the optimum and the ghost)
 (() => {
   const name = new URLSearchParams(location.search).get("rigid");
   if (!name || !DATA.coeffs6dof) return;
