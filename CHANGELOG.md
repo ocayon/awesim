@@ -1,0 +1,32 @@
+# Changelog
+
+## v1.0.0
+
+The first release.
+
+- **Rigid-body kite (the default).** Wing, bridle and KCU as one rigid body
+  (6 DOF, quaternion attitude) on the dynamic tether, attached at the bridle point,
+  with AWETrim's 6-DOF force and moment tables for the LEI-V3
+  (`data/LEI-V3-KITE/kite_6dof_coeffs.json`): stability derivatives identified from
+  the aerostructural model, starting from Malz et al.'s (2019) structure (AWETrim's
+  `docs/identification/kite_6dof_model_structure.md`). The masses are system.yaml's
+  (8.4 kg KCU), as the ROM's and the optimum's; `&rigid=flown2019` flies the 2019
+  flights' 22 kg KCU. `?model=rom` flies AWETrim's reduced-order model as before.
+- **Stall and collapse.** Stall warnings use the wing's own angle of attack (depower
+  rotates the wing inside the body). A back (deep) stall and sideslip past the
+  tables are warnings: past the alpha tables the loads continue as a flat plate, past
+  the sideslip tables they blend into drag. Only a front collapse (negative canopy
+  load, or alpha below the tables) ends a tethered flight; the collapsed canopy falls
+  KCU first under its drag and re-inflates when the flow comes from the front again.
+- **Launch** from the grass at the centre of the wind window, towed up by the drum so
+  that the lines stay loaded.
+- **Tether break (training)**: `B` releases the weak link at the KCU, `Shift+B`
+  ruptures the tether along its length. The ground station trips the drum (*Easy*) or
+  you stop it (*Hard*, `X`); steer the free kite down clear of people.
+- **Tests**: headless Node.js tests (frames, quaternions, the rigid-body tether link,
+  the coefficient tables' check points, a benchmark, cases shared with awes-dynamics)
+  on every push.
+- `export_kite_data.py --rigid-variant NAME=FILE`: mass variants of the 6-DOF kite.
+
+Earlier, unreleased versions: the playable simulator on AWETrim's ROM, GitHub Pages,
+HUD bars, the in-flight start of *Chase the optimum*.

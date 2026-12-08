@@ -1,6 +1,7 @@
 # AWESim
 
-A real-time, playable simulator of the TU Delft LEI-V3 pumping kite, built on
+A real-time, playable simulator of the TU Delft LEI-V3 pumping kite: a rigid-body
+kite with forces and moments identified by AWETrim from its aerostructural model, or
 AWETrim's reduced-order model (ROM).
 
 ## Play
@@ -26,13 +27,30 @@ the depower (`↑/↓`).
 
 Steer with `←/→` or `A/D`. `Tab` details, `C` camera, `Esc` menu, `H` help.
 
+**Tether break (training)**: `B` releases the weak link at the KCU, `Shift+B` ruptures
+the tether somewhere along its length (the kite carries the piece above the break).
+In *Easy* the ground station trips the drum and the depower becomes yours; in *Hard*
+you stop the drum (`X`) yourself. Steer the free kite down clear of people; the run
+ends at touchdown with where, how fast and how quickly the drum was stopped. The free
+kite is the rigid body under its aerodynamics, gravity and KCU drag alone; it soon
+leaves the coefficient tables' grids, so its fall is qualitative. With `?model=rom`
+it is the ROM gliding without a tether, outside its identification (tension below its
+validity, turn-rate law from tethered flight): qualitative too.
+
 ## What is simulated
 
-- **Aerodynamics**: AWETrim's ROM of the LEI-V3 (lift and drag polynomials, depower
-  and steering laws, turn-rate law), within its identified validity range.
-- **Kite**: a point mass (wing + KCU) with the wing's attitude as a bridle pendulum
-  (KCU inertia included); stall and loss of tension end the flight.
-- **Tether**: a dynamic lumped-mass tether (XPBD), sagging and going slack.
+- **Kite (default)**: wing, bridle and KCU as one rigid body (6 DOF, quaternion
+  attitude) with AWETrim's 6-DOF force and moment tables (`kite_6dof_coeffs.json`,
+  from the aerostructural sweep, stability derivatives in the style of Malz et al.
+  2019), the KCU's drag and the tether attached at the bridle point. The masses are
+  system.yaml's (8.4 kg KCU), as the ROM's and the optimum's; `&rigid=flown2019` flies
+  the same tables with the 2019 flights' 22 kg KCU.
+- **Kite, reduced-order (`?model=rom`)**: AWETrim's ROM of the LEI-V3 (lift and drag
+  polynomials, depower and steering laws, turn-rate law) on a point mass (wing + KCU)
+  with the wing's attitude as a bridle pendulum (KCU inertia included); stall and loss
+  of tension end the flight.
+- **Tether**: a dynamic lumped-mass tether (XPBD), sagging and going slack, with
+  friction where it lies on the grass; it can break (weak link or rupture).
 - **Ground station**: a speed-controlled drum, torque-limited at the 8.4 kN tether
   rating, with the TU Delft GS1 drivetrain inertia (300.7 kg at the tether,
   Fechner 2016): above the rating the drum is pulled faster than commanded.
@@ -49,7 +67,14 @@ Steer with `←/→` or `A/D`. `Tab` details, `C` camera, `Esc` menu, `H` help.
        python export_kite_data.py --awetrim ../AWETrim
 
    This writes `web/kite_data.js` (ROM, limits, shapes, wind profile, optimum table
-   and ghost paths from `results/LEI-V3-KITE/optimization/power_curve_awesim`).
+   and ghost paths from `results/LEI-V3-KITE/optimization/power_curve_awesim`), and,
+   if AWETrim has it, the 6-DOF coefficient file `data/LEI-V3-KITE/kite_6dof_coeffs.json`
+   as `KITE_DATA.coeffs6dof`. `--rigid-variant NAME=FILE` adds another coefficient
+   file's rigid body as a mass variant (`&rigid=NAME`); the release data has
+   `flown2019=<AWETrim>/results/LEI-V3-KITE/identification/wireframe/rom_6dof/kite_6dof_coeffs.json`
+   (the identification's own output, before the re-mass to system.yaml). To refresh
+   only the 6-DOF blocks (plain Python, no AWETrim environment):
+   `python export_kite_data.py --coeffs6dof-only --coeffs6dof FILE [--rigid-variant ...]`.
 
 2. Build the single file:
 
@@ -57,7 +82,26 @@ Steer with `←/→` or `A/D`. `Tab` details, `C` camera, `Esc` menu, `H` help.
 
    This inlines the data, the code and three.js (`vendor/`) into `dist/awesim.html`.
 
-Debug URL options: `?mode=easy|hard&run=0|300&wind=8&warm=SECONDS&cam=0..3`.
+Debug URL options: `?mode=easy|hard&run=0|300&wind=8&warm=SECONDS&cam=0..3&model=rom|6dof&rigid=flown2019`;
+`&brk=SECONDS` breaks the tether during the warm-up (the weak link; `-SECONDS`: a rupture).
+
+## Tests
+
+Headless, plain Node.js (LTS, no npm packages): the scripts load `web/kite_data.js` and
+`web/physics.js` into a `vm` context, as the browser runs them.
+
+    node tests/test_rigid6dof.mjs      # frames, quaternions, XPBD rigid-body link, pendulum, tether break
+    node tests/check_coeffs6dof.mjs    # 6-DOF tables reproduce the file's check_points (1e-9)
+    node tests/run_shared_cases.mjs    # shared cases with awes-dynamics (tests/shared_cases/)
+    node tests/bench_6dof.mjs          # time per 240 Hz step (target < 1 ms, budget 4.17 ms)
+
+`--data FILE` (or `AWESIM_KITE_DATA`) points them at another `kite_data.js`. Without
+`KITE_DATA.coeffs6dof` the 6-DOF checks are skipped. GitHub Actions runs them on every
+push (`.github/workflows/tests.yml`).
+
+## Changes
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## Third-party
 

@@ -21,6 +21,8 @@
 // airflow lined up with h; when the lift cannot (low tension at the window
 // edge, falling back), sideslip builds up. Past a sideslip limit, too little
 // airspeed or a front collapse, the kite COLLAPSES: no lift, tumbling drag, no steering. It falls; no recovery.
+// (6-DOF: only a front collapse or no airspeed collapses it; it falls KCU first,
+// drag at the canopy, and re-inflates once the flow comes from the front again.)
 //
 // Per step:
 //  * apparent wind v_a = v_w(z) - v_kite; ROM C_L, C_D at (alpha, u_p, u_s);
@@ -30,6 +32,13 @@
 //  * turn rate w from the ROM turn-rate law; the lift's roll about v_a is
 //    whatever gives the lateral force that turn needs, capped by the lift;
 //  * kite and tether nodes integrated together, tether constraints by XPBD.
+//
+// Model "6dof" (KiteSim opts.model, default "rom"): the kite is one rigid body
+// (wing + bridle + KCU, RigidKite) with AWETrim's 6-DOF coefficient tables
+// (KITE_DATA.coeffs6dof), quaternion attitude, no added mass. Loads (tables,
+// KCU drag, gravity) once per step; the body is integrated on the tether's
+// substeps and the top tether segment pulls on its bridle point through an
+// XPBD rigid-body constraint (Mueller et al. 2020, generalized inverse mass).
 (function () {
   "use strict";
   const G = 9.81;
@@ -44,6 +53,7 @@
   const ITERATIONS = 2;                   // constraint sweeps per substep
   const E_TETHER = 132e9;                 // [Pa] AWETrim's default
   const CD_TETHER = 1.1;                  // cross-flow drag coefficient
+  const MU_GROUND = 0.5;                  // friction of the line on the grass (a guess)
   // Ground station, automatic winch (generic controllers, no drivetrain model):
   //  * reel-out: force-speed curve v = sqrt(T_ground / k): the kite pulls
   //    harder, the drum pays out faster. T ~ v^2 is the shape of the
@@ -106,12 +116,36 @@
   const START_HOLD_TIME = 1.5;            // [s] in-flight start: reel speed held while the tether settles
   const TETHER_MIN = 20;                  // [m] the drum stops reeling in here
   const LAUNCH_TETHER = 100;              // [m] tether out at launch
+const LAUNCH_TOW_TENSION = 500;         // [N] 6dof launch: the drum reels in to hold the lines at least this loaded
+const LAUNCH_TOW_GAIN = 0.05;           // [m/s per N] ... reel-in speed per newton short of it (on top of LAUNCH_PULL_SPEED)
+const LAUNCH_TE_CLEARANCE = 0.0;        // [m] 6dof launch: the canopy's trailing edge on the grass
   const LAUNCH_HEIGHT = 2;                // [m] KCU height at launch
   const LAUNCH_PULL_SPEED = -2;           // [m/s] the winch pulls the kite off the ground ...
   const LAUNCH_PULL_TIME = 1.5;           // [s] ... for this long
   const LAUNCH_SPEED_FACTOR = 0.6;        // minimum speed near the ground: x local wind, + 1 m/s
   const LAUNCH_CLEAR = 12;                // [m] the launch ends above this height ...
   const LAUNCH_MAX_TIME = 10;             // [s] ... or after this long
+  const COLLAPSE_CLAMP_TIME = 0.25;       // [s] 6dof: below the alpha grid / lift lost this long: front collapse
+  const SIDESLIP_BLEND = 10 * Math.PI / 180;         // [rad] 6dof: past the beta grid, tables -> tumbling drag over this
+const DEEP_STALL_BLEND = 10 * Math.PI / 180;       // [rad] 6dof: past the top of the alpha grid, tables -> flat plate over this
+// 6dof front collapse: the canopy's normal load reversed -- its aerodynamic force pushing it
+// onto the bridle (body C_Z above this, FRD: C_Z < 0 pulls on the bridle) for COLLAPSE_CLAMP_TIME;
+// the tubes and bridle ride out a brief, slight reversal (a modelling margin, tune here)
+const FRONT_COLLAPSE_CZ = 0.05;
+// 6dof re-inflation after a collapse: the flow from the front again, the wing's own alpha
+// in this range [rad], with airspeed (tethered: some tension) for REINFLATE_TIME
+const REINFLATE_ALPHA = [-2 * Math.PI / 180, 12 * Math.PI / 180];
+const REINFLATE_TIME = 1.0;            // [s]
+  const COLLAPSE_GRID_MARGIN = 10 * Math.PI / 180;   // [rad] 6dof: the free kite this far below the alpha grid: front collapse at once
+  // Tether break (training): one segment's constraint is removed. The kite
+  // flies on with the piece above the break (none for the weak link at the
+  // KCU), the drum keeps the piece below. The free kite is the slack-tether
+  // glide of the same model: the ROM outside its identification (tension
+  // below min_tether_force_n, the turn law from tethered flight), so its
+  // flight after the break is qualitative. 6dof: the rigid body flies on
+  // under its aerodynamics, gravity and KCU drag; it leaves the coefficient
+  // grids (clamped, then collapsed), qualitative too.
+  const BREAK_DETECT_TIME = 0.5;          // [s] auto winch: the ground station detects the lost line and trips the drum
 
   // ---------- small vector helpers ----------
   const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -184,6 +218,383 @@
   // held at the end values outside the table
   function interpClamped(xs, ys, x) { return interp(xs, ys, Math.min(Math.max(x, xs[0]), xs[xs.length - 1])); }
 
+  // ---------- rigid-body 6-DOF kite: coefficient tables ----------
+  // AWETrim's coefficient file (kite_6dof_coeffs.json, "awe-kite-6dof-coeffs"
+  // v1, AWETrim docs/identification/kite_6dof_coefficients.md), exported into
+  // KITE_DATA.coeffs6dof. Body axes FRD (x forward, y starboard, z down), origin
+  // at the bridle point (the KCU). Built from aerostructural simulations only.
+  //   C = static(alpha, beta, u_p, u_s, v_a) + sum_k rates_k(alpha, u_p, u_s, v_a) k_hat,
+  //   p_hat = b p / 2v_a,  q_hat = c q / 2v_a,  r_hat = b r / 2v_a,
+  //   F = q S [CX, CY, CZ],  M_bridle = q S [b Cl, c Cm, b Cn],  q = rho v_a^2 / 2,
+  // with alpha = atan2(w, u), beta = asin(v / |v_a|) of the air-relative
+  // velocity of the angle reference point (the CoM) and the rates about it.
+  // u_p: power-tape length [m]; u_s: steering-tape half-difference / 1.4 m,
+  // u_s > 0 turns right. Multilinear interpolation only, clamped to the grids
+  // and flagged; written index by index like the reference evaluator
+  // (coeffs_6dof.evaluate / multilinear / _bracket) so both reproduce the
+  // file's check_points to 1e-9.
+  const COEFF_NAMES = ["CX", "CY", "CZ", "Cl", "Cm", "Cn"];
+  const STATIC_AXES = ["alpha", "beta", "u_p", "u_s", "v_a"];
+  const RATE_AXES = ["alpha", "u_p", "u_s", "v_a"];
+  const RATE_NAMES = ["p", "q", "r"];
+
+  function makeTable(t, axisNames) {
+    const order = t.order || axisNames;
+    if (order.join() !== axisNames.join()) throw new Error(`table axes ${order} != expected ${axisNames}`);
+    const axes = order.map((k) => Float64Array.from(t.axes[k]));
+    axes.forEach((a, d) => {
+      if (a.length < 1) throw new Error(`axis '${order[d]}' is empty`);
+      for (let i = 1; i < a.length; i++) if (!(a[i] > a[i - 1])) throw new Error(`axis '${order[d]}' must be strictly ascending`);
+    });
+    const shape = axes.map((a) => a.length), k = shape.length;
+    const strides = new Array(k);
+    let size = 1;
+    for (let d = k - 1; d >= 0; d--) { strides[d] = size; size *= shape[d]; }   // row-major (C order)
+    const values = {};
+    for (const name in t.values) {
+      if (t.values[name].length !== size) throw new Error(`table '${name}': ${t.values[name].length} values, grid has ${size}`);
+      values[name] = Float64Array.from(t.values[name]);
+    }
+    return { axes, shape, strides, values, bi: new Int32Array(k), bt: new Float64Array(k) };
+  }
+
+  // Lower index i and weight t in [0, 1] of x on a strictly ascending axis
+  // (x ~ axis[i] + t (axis[i+1] - axis[i])), clamped outside it; returns
+  // whether it clamped. Binary search (coeffs_6dof._bracket).
+  function bracketAxis(axis, x, tab, d) {
+    const n = axis.length;
+    if (n === 1) { tab.bi[d] = 0; tab.bt[d] = 0; return x !== axis[0]; }
+    if (x <= axis[0]) { tab.bi[d] = 0; tab.bt[d] = 0; return x < axis[0]; }
+    if (x >= axis[n - 1]) { tab.bi[d] = n - 2; tab.bt[d] = 1; return x > axis[n - 1]; }
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (axis[mid] <= x) lo = mid; else hi = mid;
+    }
+    tab.bi[d] = lo; tab.bt[d] = (x - axis[lo]) / (axis[lo + 1] - axis[lo]);
+    return false;
+  }
+
+  // Interpolate the columns `cols` (value arrays of one table) at `point` (one
+  // value per axis, in axis order) into out; returns a bit mask of the axes
+  // that clamped (bit d: axis d), 0 = inside the grid (coeffs_6dof.multilinear).
+  function multilinear(tab, point, cols, out) {
+    const { axes, shape, strides, bi, bt } = tab, k = shape.length;
+    let mask = 0;
+    for (let d = 0; d < k; d++) if (bracketAxis(axes[d], point[d], tab, d)) mask |= 1 << d;
+    for (let j = 0; j < cols.length; j++) out[j] = 0;
+    for (let corner = 0; corner < (1 << k); corner++) {
+      let w = 1, flat = 0;
+      for (let d = 0; d < k; d++) {
+        const upper = (corner >> d) & 1;
+        if (shape[d] === 1) {
+          if (upper) { w = 0; break; }
+          continue;                                   // index 0
+        }
+        w *= upper ? bt[d] : 1 - bt[d];
+        flat += (bi[d] + upper) * strides[d];
+      }
+      if (w === 0) continue;
+      for (let j = 0; j < cols.length; j++) out[j] += w * cols[j][flat];
+    }
+    return mask;
+  }
+
+  function makeCoeffs6dof(d) {
+    if (d.format !== "awe-kite-6dof-coeffs") throw new Error(`not an awe-kite-6dof-coeffs file (format ${d.format})`);
+    if (+d.version !== 1) throw new Error(`unsupported coefficient file version ${d.version}`);
+    if ((d.reference.frame || "FRD") !== "FRD") throw new Error("only FRD body axes are supported");
+    const st = makeTable(d.tables.static, STATIC_AXES);
+    const rt = makeTable(d.tables.rates, RATE_AXES);
+    const missing = COEFF_NAMES.filter((n) => !(n in st.values));
+    if (missing.length) throw new Error(`static table lacks ${missing}`);
+    const staticCols = COEFF_NAMES.map((n) => st.values[n]);
+    // rate terms present, in the reference evaluator's order (coefficient, then rate)
+    const rateKeys = [], rateCoeff = [], rateIdx = [];
+    COEFF_NAMES.forEach((n, i) => RATE_NAMES.forEach((r, k) => {
+      if (`${n}_${r}` in rt.values) { rateKeys.push(`${n}_${r}`); rateCoeff.push(i); rateIdx.push(k); }
+    }));
+    const rateCols = rateKeys.map((key) => rt.values[key]);
+    const sOut = new Float64Array(6), rOut = new Float64Array(rateKeys.length);
+    const hats = [0, 0, 0];
+    return {
+      data: d, static: st, rates: rt, rateKeys,
+      // axis grids by name (for clamping and collapse checks)
+      axis: Object.fromEntries(STATIC_AXES.map((k, i) => [k, st.axes[i]])),
+      validity: d.validity || {},
+      // Body-axis coefficients at one state: CF = [CX, CY, CZ], CM = [Cl, Cm, Cn]
+      // about the moment reference point; clamped if any table input lay
+      // outside its grid (the clamped-edge value is returned). staticMask /
+      // rateMask: which axes clamped (bits in STATIC_AXES / RATE_AXES order).
+      evaluate(alpha, beta, up, us, va, ph = 0, qh = 0, rh = 0) {
+        const staticMask = multilinear(st, [alpha, beta, up, us, va], staticCols, sOut);
+        const C = Array.from(sOut);
+        let rateMask = 0;
+        if (rateKeys.length && (ph !== 0 || qh !== 0 || rh !== 0)) {
+          rateMask = multilinear(rt, [alpha, up, us, va], rateCols, rOut);
+          hats[0] = ph; hats[1] = qh; hats[2] = rh;
+          for (let j = 0; j < rateKeys.length; j++) C[rateCoeff[j]] += rOut[j] * hats[rateIdx[j]];
+        }
+        return { CF: C.slice(0, 3), CM: C.slice(3, 6), C, clamped: (staticMask | rateMask) !== 0, staticMask, rateMask };
+      },
+    };
+  }
+
+  // ---------- rigid-body 6-DOF kite: dynamics ----------
+  // Frames. World: AWESim's (x downwind, y to the pilot's left, z up, origin at
+  // the ground station). Body: the coefficient file's FRD axes. The attitude is
+  // a unit quaternion q = [w, x, y, z] taking body to world vectors
+  // (v_world = R(q) v_body); omega is in body axes.
+  // awes-dynamics' frames (inertial y along the wind, z down; body FRD) map to
+  // the world by X = y_ad, Y = x_ad, Z = -z_ad (AD_TO_WORLD, a proper
+  // rotation), the body axes are the same: R_world = AD_TO_WORLD R_ad.
+  const AD_TO_WORLD = [0, 1, 0, 1, 0, 0, 0, 0, -1];   // row-major
+  const mat3vec = (M, a) => [M[0] * a[0] + M[1] * a[1] + M[2] * a[2], M[3] * a[0] + M[4] * a[1] + M[5] * a[2], M[6] * a[0] + M[7] * a[1] + M[8] * a[2]];
+  const mat3Tvec = (M, a) => [M[0] * a[0] + M[3] * a[1] + M[6] * a[2], M[1] * a[0] + M[4] * a[1] + M[7] * a[2], M[2] * a[0] + M[5] * a[1] + M[8] * a[2]];
+  function mat3mul(A, B) {
+    const C = new Array(9);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) C[3 * i + j] = A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j];
+    return C;
+  }
+  function mat3inv(M) {
+    const [a, b, c, d, e, f, g, h, i] = M;
+    const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+    const det = a * A + b * B + c * C;
+    if (!(Math.abs(det) > 0)) throw new Error("singular 3x3 matrix");
+    return [A / det, -(b * i - c * h) / det, (b * f - c * e) / det,
+            B / det, (a * i - c * g) / det, -(a * f - c * d) / det,
+            C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
+  }
+  const quatMul = (a, b) => [
+    a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+    a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+    a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+    a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]];
+  function quatNormalize(q) { const n = Math.hypot(q[0], q[1], q[2], q[3]); return [q[0] / n, q[1] / n, q[2] / n, q[3] / n]; }
+  // rotation matrix (row-major, body -> world) of a unit quaternion
+  function quatToMat(q) {
+    const [w, x, y, z] = q;
+    return [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+            2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+            2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)];
+  }
+  // unit quaternion of a rotation matrix (row-major), w >= 0 (Shepperd)
+  function matToQuat(R) {
+    const [m00, m01, m02, m10, m11, m12, m20, m21, m22] = R;
+    const tr = m00 + m11 + m22;
+    let q;
+    if (tr > 0) { const s = 2 * Math.sqrt(tr + 1); q = [0.25 * s, (m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s]; }
+    else if (m00 > m11 && m00 > m22) { const s = 2 * Math.sqrt(1 + m00 - m11 - m22); q = [(m21 - m12) / s, 0.25 * s, (m01 + m10) / s, (m02 + m20) / s]; }
+    else if (m11 > m22) { const s = 2 * Math.sqrt(1 + m11 - m00 - m22); q = [(m02 - m20) / s, (m01 + m10) / s, 0.25 * s, (m12 + m21) / s]; }
+    else { const s = 2 * Math.sqrt(1 + m22 - m00 - m11); q = [(m10 - m01) / s, (m02 + m20) / s, (m12 + m21) / s, 0.25 * s]; }
+    if (q[0] < 0) q = q.map((x) => -x);
+    return quatNormalize(q);
+  }
+  const CD_COLLAPSED_6DOF_DAMPING = -0.5;   // collapsed: rate damping per unit p_hat, q_hat, r_hat (Cl, Cm, Cn)
+
+  // One rigid body (wing + bridle + KCU) from the coefficient file: mass,
+  // inertia about the CoM, bridle point and KCU drag. No added mass (plain
+  // rigid body: inverse mass 1/m, inverse inertia I^-1). The tether attaches
+  // at the bridle point through XPBD constraints (solveDistance).
+  class RigidKite {
+    constructor(coeffs) {
+      const d = coeffs.data, ref = d.reference, rb = d.rigid_body;
+      this.coeffs = coeffs;
+      this.S = ref.S_ref; this.b = ref.b_ref; this.c = ref.c_ref;
+      this.m = rb.mass;
+      this.I = rb.inertia_cg.flat();
+      this.Iinv = mat3inv(this.I);
+      const cg = rb.center_of_mass, mref = ref.moment_reference_point || [0, 0, 0];
+      const aref = ref.angle_reference_point || mref;
+      this.rB = mul(cg, -1);                 // CoM -> bridle point (body); the file's origin
+      this.rRef = sub(mref, cg);             // CoM -> moment reference point
+      this.rAng = sub(aref, cg);             // CoM -> angle reference point
+      // CoM -> the canopy (the wing nodes' centroid, the added-mass point): a
+      // collapsed canopy's drag acts there, above the CoM, so the kite falls
+      // KCU first (shuttlecock); without it, at the CoM (no moment)
+      const canopy = (rb.added_mass || {}).point_body;
+      this.rCanopy = Array.isArray(canopy) ? sub(canopy, cg) : [0, 0, 0];
+      const kcu = rb.kcu_drag || {};
+      this.cdaAxial = kcu.cd_area_axial || 0;
+      this.cdaBroadside = kcu.cd_area_broadside || 0;
+      this.p = [0, 0, 0]; this.v = [0, 0, 0];  // CoM position, velocity (world)
+      this.q = [1, 0, 0, 0]; this.omega = [0, 0, 0];
+      this.F = [0, 0, 0];                    // applied force (world), held over a step
+      this.M = [0, 0, 0];                    // applied moment about the CoM (body), held over a step
+      this.nC = [0, 0, 0];
+      this._R = null;
+    }
+
+    R() { return this._R || (this._R = quatToMat(this.q)); }
+    setAttitude(q) { this.q = quatNormalize(q); this._R = null; }
+    setState({ p, v, q, R, omega }) {
+      if (p) this.p = p.slice();
+      if (v) this.v = v.slice();
+      if (q) this.setAttitude(q); else if (R) this.setAttitude(matToQuat(R));
+      if (omega) this.omega = omega.slice();
+    }
+    bodyToWorld(a) { return mat3vec(this.R(), a); }
+    worldToBody(a) { return mat3Tvec(this.R(), a); }
+    bridlePoint() { return add(this.p, this.bodyToWorld(this.rB)); }
+    bridleVelocity() { return add(this.v, this.bodyToWorld(cross(this.omega, this.rB))); }
+
+    // Applied loads, once per step (rigid6dof.loads): aerodynamics from the
+    // tables (alpha, beta, v_a and the rate scaling at the angle reference
+    // point, the CoM; the moment about the moment reference point, the bridle
+    // point, moved to the CoM), gravity, and the KCU's bluff-body drag at the
+    // bridle point, F = -rho/2 (CdA_ax |v_ax| v_ax + CdA_br |v_perp| v_perp)
+    // about the body z axis (AWETrim's KCU drag law). No tether drag here: the
+    // tether's own drag comes with it (addBridleForce).
+    // env: { wind(pWorld) -> [3], rho, g, up, us, collapsed }.
+    loads(env) {
+      const R = this.R(), om = this.omega, co = this.coeffs;
+      const pAng = add(this.p, mat3vec(R, this.rAng));
+      const wAng = env.wind(pAng);
+      const vaW = sub(add(this.v, mat3vec(R, cross(om, this.rAng))), wAng);   // velocity relative to the air
+      const vab = mat3Tvec(R, vaW);
+      const va = norm(vab);
+      const alpha = Math.atan2(vab[2], vab[0]);
+      const beta = va > 1e-9 ? Math.asin(clamp(vab[1] / va, -1, 1)) : 0;
+      const twoVa = 2 * Math.max(va, 1e-9);
+      const ph = this.b * om[0] / twoVa, qh = this.c * om[1] / twoVa, rh = this.b * om[2] / twoVa;
+      const ev = co.evaluate(alpha, beta, env.up, env.us, va, ph, qh, rh);
+      const qS = 0.5 * env.rho * va * va * this.S;
+      // collapsed canopy: tumbling drag at the CoM, rate damping, no lift
+      const Fdrag = mul(vab, -qS * CD_COLLAPSED / Math.max(va, 1e-9));
+      const Mdamp = mul([this.b * ph, this.c * qh, this.b * rh], qS * CD_COLLAPSED_6DOF_DAMPING);
+      let Faero, Maero;
+      if (env.collapsed) {
+        // collapsed canopy: no lift, its tumbling drag at the canopy (from the
+        // air velocity there) plus rate damping; the KCU's weight and the
+        // tether hang below, so it falls KCU first
+        const pC = add(this.p, mat3vec(R, this.rCanopy));
+        const vabC = mat3Tvec(R, sub(add(this.v, mat3vec(R, cross(om, this.rCanopy))), env.wind(pC)));
+        const vaC = norm(vabC);
+        const FdragC = mul(vabC, -0.5 * env.rho * this.S * CD_COLLAPSED * vaC);
+        Faero = FdragC; Maero = add(Mdamp, cross(this.rCanopy, FdragC));
+      } else {
+        Faero = mul(ev.CF, qS);
+        Maero = add([qS * this.b * ev.CM[0], qS * this.c * ev.CM[1], qS * this.b * ev.CM[2]], cross(this.rRef, Faero));
+        // past the beta grid the tables are held at its edge, where their
+        // body-axis coefficients can push the kite along its airflow and spin
+        // it up (a runaway within a second). Blend into the collapsed
+        // canopy's drag and damping over SIDESLIP_BLEND past the edge; back
+        // inside the grid the tables take over again (no collapse).
+        const bAx = co.axis.beta, bEx = Math.max(bAx[0] - beta, beta - bAx[bAx.length - 1], 0);
+        // past the top of the alpha grid (a deep, back stall): a flat plate. The
+        // force is normal to the canopy (body z) and grows as sin(alpha), and the
+        // centre of pressure stays where the table's edge has it, so the edge's
+        // CZ and Cm scale by sin(alpha) / sin(alpha_edge), and the body-x force
+        // (which held at the edge turns into negative drag) fades out. The nose-
+        // down moment stays: the tethered kite can recover; only a front collapse
+        // ends the flight.
+        const aAx = co.axis.alpha, aTop = aAx[aAx.length - 1];
+        if (alpha > aTop) {
+          const wA = Math.min(1, (alpha - aTop) / DEEP_STALL_BLEND);
+          const s = Math.max(Math.sin(alpha), 0) / Math.sin(aTop);
+          const CF = [ev.CF[0] * (1 - wA), ev.CF[1], ev.CF[2] * (1 - wA + wA * s)];
+          const CM = [ev.CM[0], ev.CM[1] * (1 - wA + wA * s), ev.CM[2]];
+          Faero = mul(CF, qS);
+          Maero = add([qS * this.b * CM[0], qS * this.c * CM[1], qS * this.b * CM[2]], cross(this.rRef, Faero));
+        }
+        const w = Math.min(1, bEx / SIDESLIP_BLEND);
+        if (w > 0) {
+          Faero = add(mul(Faero, 1 - w), mul(Fdrag, w));
+          Maero = add(mul(Maero, 1 - w), mul(Mdamp, w));
+        }
+      }
+      const Fg = mat3Tvec(R, [0, 0, -this.m * env.g]);
+      // KCU drag at the bridle point (axis: body z)
+      const rb = this.rB;
+      const pB = add(this.p, mat3vec(R, rb));
+      const same = rb[0] === this.rAng[0] && rb[1] === this.rAng[1] && rb[2] === this.rAng[2];
+      const wB = same ? wAng : env.wind(pB);
+      const vabB = mat3Tvec(R, sub(add(this.v, mat3vec(R, cross(om, rb))), wB));
+      const vAx = [0, 0, vabB[2]], vPerp = [vabB[0], vabB[1], 0];
+      const Fkcu = mul(add(mul(vAx, this.cdaAxial * Math.abs(vabB[2])), mul(vPerp, this.cdaBroadside * norm(vPerp))), -0.5 * env.rho);
+      const Fb = add(add(Faero, Fg), Fkcu);
+      const Mcg = add(Maero, cross(rb, Fkcu));
+      this.F = mat3vec(R, Fb);
+      this.M = Mcg;
+      return this.info = { alpha, beta, va, vaW, ph, qh, rh, CF: ev.CF, CM: ev.CM, C: ev.C, clamped: ev.clamped,
+        staticMask: ev.staticMask, rateMask: ev.rateMask, Faero, Fkcu, Fg, Fbody: Fb, Mcg, qS };
+    }
+
+    // an extra force (world) at the bridle point for this step, e.g. tether drag
+    addBridleForce(Fw) {
+      this.F = add(this.F, Fw);
+      this.M = add(this.M, cross(this.rB, this.worldToBody(Fw)));
+    }
+
+    // Unconstrained substep (semi-implicit Euler, Mueller et al. 2020, Alg. 2):
+    // v += h F/m, p += h v; omega += h I^-1 (M - omega x I omega);
+    // q += h/2 q (0, omega), normalised. Keeps p, q for updateVelocities.
+    integrate(h) {
+      this.pPrev = this.p; this.qPrev = this.q;
+      this.v = add(this.v, mul(this.F, h / this.m));
+      this.p = add(this.p, mul(this.v, h));
+      const om = this.omega;
+      const gyro = cross(om, mat3vec(this.I, om));
+      this.omega = add(om, mul(mat3vec(this.Iinv, sub(this.M, gyro)), h));
+      const w = this.omega, dq = quatMul(this.q, [0, w[0], w[1], w[2]]);
+      this.setAttitude([this.q[0] + 0.5 * h * dq[0], this.q[1] + 0.5 * h * dq[1], this.q[2] + 0.5 * h * dq[2], this.q[3] + 0.5 * h * dq[3]]);
+    }
+
+    // generalized inverse mass of the bridle point along the world direction n:
+    // w = 1/m + (r x n_b)^T I^-1 (r x n_b), r = rB, n_b = R^T n
+    inverseMassAt(n) {
+      const rn = cross(this.rB, this.worldToBody(n));
+      return 1 / this.m + dot(rn, mat3vec(this.Iinv, rn));
+    }
+
+    // Positional correction dP (world) at the bridle point (Mueller et al. 2020,
+    // Eqs. 6-9): p += dP/m; q += 1/2 q (0, I^-1 (r x R^T dP)), normalised.
+    applyBridleCorrection(dP) {
+      this.p = add(this.p, mul(dP, 1 / this.m));
+      const th = mat3vec(this.Iinv, cross(this.rB, this.worldToBody(dP)));
+      const dq = quatMul(this.q, [0, th[0], th[1], th[2]]);
+      this.setAttitude([this.q[0] + 0.5 * dq[0], this.q[1] + 0.5 * dq[1], this.q[2] + 0.5 * dq[2], this.q[3] + 0.5 * dq[3]]);
+    }
+
+    // Ground contact at the bridle point: z >= zMin (one-sided, rigid; no
+    // friction). Moves the body up by the shortfall through the bridle point.
+    solveGround(zMin) {
+      const C = this.bridlePoint()[2] - zMin;
+      if (C >= 0) return;
+      const n = [0, 0, 1];
+      this.applyBridleCorrection(mul(n, -C / this.inverseMassAt(n)));
+    }
+
+    // One XPBD distance constraint |x_bridle - xa| = l0 between a particle at
+    // xa (inverse mass wa; 0 = fixed) and the bridle point:
+    //   C = |x_b - xa| - l0,  n = (x_b - xa)/|x_b - xa|,
+    //   dl = (-C - alphaT lam) / (wa + w_b + alphaT),  w_b = inverseMassAt(n),
+    // tension only: lambda <= 0 (a rope). Moves the body by +n dl at the bridle
+    // point and returns dl; the caller adds it to lambda and moves the
+    // particle by -n dl wa (n is left in this.nC).
+    solveDistance(xa, wa, l0, lam, alphaT, tensionOnly = true) {
+      const xb = this.bridlePoint(), dvec = sub(xb, xa), len = norm(dvec);
+      if (len < 1e-9) return 0;
+      const Cc = len - l0;
+      if (tensionOnly && Cc <= 0 && lam === 0) return 0;   // rope: no push
+      const n = mul(dvec, 1 / len);
+      let dl = (-Cc - alphaT * lam) / (wa + this.inverseMassAt(n) + alphaT);
+      if (tensionOnly && lam + dl > 0) dl = -lam;           // tension only (lambda <= 0)
+      this.nC = n;
+      if (dl !== 0) this.applyBridleCorrection(mul(n, dl));
+      return dl;
+    }
+
+    // velocities from the substep's positions: v = (p - p_prev)/h,
+    // omega = 2 vec(q_prev^-1 q) / h (sign of the shorter rotation)
+    updateVelocities(h) {
+      this.v = mul(sub(this.p, this.pPrev), 1 / h);
+      const qp = this.qPrev, dq = quatMul([qp[0], -qp[1], -qp[2], -qp[3]], this.q);
+      const s = dq[0] < 0 ? -2 / h : 2 / h;
+      this.omega = [s * dq[1], s * dq[2], s * dq[3]];
+    }
+  }
+
   // ---------- simulator ----------
   class KiteSim {
     constructor(data, opts = {}) {
@@ -200,6 +611,14 @@
       this.tetherMassPerM = data.tether.density * this.areaTether;
       this.EA = E_TETHER * this.areaTether;
       this.pitchTau = 0.05;   // [s] bridle pitch relaxation
+      // the kite model: "rom" (point mass, ROM forces, turn-rate law) or "6dof"
+      // (rigid body from the coefficient file, RigidKite)
+      this.model = opts.model || "rom";
+      if (this.model === "6dof") {
+        if (!data.coeffs6dof) throw new Error("model '6dof' needs KITE_DATA.coeffs6dof (export_kite_data.py --coeffs6dof)");
+        this.coeffs6 = makeCoeffs6dof(data.coeffs6dof);
+        this.rb = new RigidKite(this.coeffs6);
+      } else if (this.model !== "rom") throw new Error(`unknown kite model '${this.model}'`);
       this.reset(opts);
     }
 
@@ -258,6 +677,11 @@
       this.cycle = { phase: null, open: false, tStart: 0, eStart: 0, Lstart: 0, Lpeak: 0, eOut: 0, eIn: 0,
         last: null, count: 0, closed: 0, energyValid: 0, validTime: 0, bestPower: 0 };
       this.gust = 0;
+      // tether break: the cut segment, per-segment rest lengths from then on,
+      // the drum trip, the touchdown
+      this.broken = null; this.lens = null; this.tBreak = 0; this.tripped = false;
+      this.winchStopTime = null; this.landing = null;
+      if (this.rb) this.reset6dof(pos, vKite);
       this.out = {};
       if (opts.startVel && this.cmd.winchMode === "auto") this.startReelOut();
     }
@@ -297,6 +721,23 @@
     }
     get nodes() { return this.x; }
 
+    // Break the tether at segment `seg` (0: at the drum, N_SEG - 1: the weak
+    // link at the KCU). The rest lengths freeze; from then on the drum reels
+    // only the piece below the break, and this.L is that piece's length.
+    breakTether(seg = N_SEG - 1) {
+      if (this.broken !== null || this.crashed) return;
+      const j = clamp(Math.round(seg), 0, N_SEG - 1), l0 = this.L / N_SEG;
+      this.lens = new Float64Array(N_SEG).fill(l0);
+      this.broken = j; this.tBreak = this.t;
+      this.L = j * l0;
+      this.Lfloor = Math.min(TETHER_MIN, this.L);   // a short drum piece may already be under the drum's stop
+    }
+    // rest length of segment j
+    segLength(j) {
+      if (this.broken === null) return this.L / N_SEG;
+      return j < this.broken ? this.L / this.broken : this.lens[j];
+    }
+
     // Pumping (auto winch): switch phase and (de)power the kite.
     setPhase(phase) {
       this.upOver = 0;
@@ -322,7 +763,7 @@
     // next start of reel-out after a reel-in.
     updateCycle(power, dt) {
       const cy = this.cycle;
-      if (this.launching) return;
+      if (this.launching || this.broken !== null) return;
       const v = this.vWinch;
       const p = this.cmd.winchMode === "auto" ? this.phase
         : v > CYCLE_PHASE_SPEED ? "out" : v < -CYCLE_PHASE_SPEED ? "in" : cy.phase;
@@ -367,8 +808,20 @@
       this.us = approach(this.us, clamp(cmd.us, c.steering_range[0], c.steering_range[1]), c.steering_rate * cmd.rateScale * dt);
       this.up = approach(this.up, clamp(cmd.up, c.depower_range[0], c.depower_range[1]), c.depower_rate * cmd.rateScale * dt);
       let vSet = pull && cmd.vWinch === 0 ? LAUNCH_PULL_SPEED : cmd.vWinch;
+      // 6dof launch: towed up -- the drum reels in as fast as needed (to its
+      // limit) to keep the lines loaded at LAUNCH_TOW_TENSION, so the kite never
+      // hangs on a slack tether; it never reels out while launching
+      // (a base reel-in all through the launch, so the drum is already moving when
+      // the kite swings up off the grass and the lines would go slack)
+      if (this.launching && this.rb && cmd.vWinch === 0)
+        vSet = clamp(LAUNCH_PULL_SPEED - LAUNCH_TOW_GAIN * Math.max(LAUNCH_TOW_TENSION - this.Tground, 0),
+                     d.winch.speed_min, 0);
       this.forceActive = null;
-      if (!this.launching && cmd.winchMode === "auto") {
+      // after a break the auto winch trips once it has detected the lost line:
+      // the drum brakes to a stop and the depower is the pilot's
+      if (this.broken !== null && cmd.winchMode === "auto" && this.t - this.tBreak >= BREAK_DETECT_TIME) this.tripped = true;
+      if (this.tripped) vSet = 0;
+      else if (!this.launching && cmd.winchMode === "auto") {
         const pc = cmd.pump;
         if (pc.autoSwitch) {
           if (this.phase === "out" && this.L >= pc.lengthOut) this.setPhase("in");
@@ -416,6 +869,7 @@
       const aDrum = Fdrive > Fmax ? (this.Tground - Fmax) / mDrum : Fdrive < -Fmax ? (this.Tground + Fmax) / mDrum : aCmd;
       this.vWinch = clamp(this.vWinch + aDrum * dt, d.winch.speed_min, V_DRIVE_MAX);
       this.driveSaturated = Fdrive > Fmax;
+      if (this.rb) { this.step6dof(dt); return; }
 
       // --- kite state ---
       const pos = this.pos;
@@ -505,9 +959,7 @@
       const Fb = mul(add(Faero, FgWing), -1);              // bridle load on the wing (output)
 
       // --- tether + kite on substeps ---
-      this.L = clamp(this.L + this.vWinch * dt, TETHER_MIN, d.tether.length_max);
-      // the drum stops at the tether-length limits
-      if ((this.L >= d.tether.length_max && this.vWinch > 0) || (this.L <= TETHER_MIN && this.vWinch < 0)) { this.vWinch = 0; this.vInt = 0; }
+      this.reelTether(dt);
       const vBefore = this.v[N_SEG].slice();
       this.simulateTether(dt, FkiteExt);
       const aRaw = mul(sub(this.v[N_SEG], vBefore), 1 / dt);
@@ -523,7 +975,7 @@
       const power = this.Tground * this.vWinch;
       this.energy += power * dt;
       this.updateCycle(power, dt);
-      if (this.pos[2] < 1.5) this.crashed = true;
+      this.checkTouchdown(vaN);
 
       // --- loss of flight ---
       this.slackTime = this.T > SLACK_TENSION ? 0 : this.slackTime + dt;
@@ -559,54 +1011,280 @@
         stalled: this.alpha > d.rom.params.angle_of_attack_stall,
         overload: this.T > d.tether.force_max,
         va_vec: va, Fbridle: Fb, er: etNew, heading: this.h,
+        ...this.breakOut(),
+      };
+    }
+
+    // ---------- bookkeeping shared by both kite models ----------
+    // The drum reels the tether (after a break only the piece below it; none
+    // if cut at the drum) and stops at the tether-length limits; after a break,
+    // when the drum came to a stop.
+    reelTether(dt) {
+      const d = this.data;
+      const Lmin = this.broken === null ? TETHER_MIN : this.Lfloor;
+      if (this.broken !== 0) this.L = clamp(this.L + this.vWinch * dt, Lmin, d.tether.length_max);
+      // the drum stops at the tether-length limits
+      if ((this.L >= d.tether.length_max && this.vWinch > 0) || (this.L <= Lmin && this.vWinch < 0)) { this.vWinch = 0; this.vInt = 0; }
+      if (this.broken !== null && this.winchStopTime === null && Math.abs(this.vWinch) < 0.05) this.winchStopTime = this.t - this.tBreak;
+    }
+    // The kite (bridle point) below 1.5 m ends the flight (while launching,
+    // resting on the grass, only below 0.2 m); after a break, where and how it
+    // came down (airspeed: the model's).
+    checkTouchdown(airspeed) {
+      if (this.pos[2] < (this.launching ? 0.2 : 1.5)) {
+        this.crashed = true;
+        if (this.broken !== null) {
+          const vk = this.v[N_SEG];
+          this.landing = { speed: norm(vk), airspeed, sink: -vk[2], distance: Math.hypot(this.pos[0], this.pos[1]),
+                           x: this.pos[0], y: this.pos[1], time: this.t - this.tBreak };
+        }
+      }
+    }
+    // the tether-break fields of out
+    breakOut() {
+      return { broken: this.broken, tripped: this.tripped, sinceBreak: this.broken === null ? null : this.t - this.tBreak,
+        winchStopTime: this.winchStopTime, landing: this.landing };
+    }
+
+    // ---------- 6dof: the rigid-body kite ----------
+    env6dof() {
+      return { wind: (pW) => this.wind(pW[2]), rho: airDensity(this.rb.p[2]), g: G, up: this.up, us: this.us, collapsed: this.collapsed };
+    }
+
+    // Start: the bridle point at pos with velocity vKite, body z toward the
+    // ground station (along the straight tether), x along the heading, pitched
+    // about body y into the pitch equilibrium about the bridle point (aero,
+    // gravity, KCU drag; the nearest stable one), omega = 0.
+    reset6dof(pos, vKite) {
+      const rb = this.rb, er = unit(pos);
+      // the wing's up axis along the tether, the nose on the heading (at launch:
+      // up -- the leading edge up, the trailing edge to the ground, at the
+      // window's centre; lowered below onto the grass)
+      const zb = mul(er, -1), xb = unit(perp(this.h, er));
+      const yb = cross(zb, xb);
+      const R0 = [xb[0], yb[0], zb[0], xb[1], yb[1], zb[1], xb[2], yb[2], zb[2]];
+      const place = (th) => {
+        const c = Math.cos(th), s = Math.sin(th);
+        rb.setState({ R: mat3mul(R0, [c, 0, s, 0, 1, 0, -s, 0, c]), v: vKite, omega: [0, 0, 0] });   // nose up by th
+        rb.p = sub(pos, rb.bodyToWorld(rb.rB));
+      };
+      const moment = (th) => { place(th); const L = rb.loads(this.env6dof()); return L.Mcg[1] - cross(rb.rB, L.Fbody)[1]; };
+      // stable roots (dM/dth < 0) on a 2 deg scan, the nearest to th = 0
+      let best = null;
+      const step = 2 * Math.PI / 180;
+      let a = -30 * step, Ma = moment(a);
+      for (let b = a + step; b <= 30 * step + 1e-9; b += step) {
+        const Mb = moment(b);
+        if (Ma > 0 && Mb <= 0) {
+          let lo = a, hi = b;
+          for (let k = 0; k < 40; k++) { const mid = 0.5 * (lo + hi); if (moment(mid) > 0) lo = mid; else hi = mid; }
+          const th = 0.5 * (lo + hi);
+          if (best === null || Math.abs(th) < Math.abs(best)) best = th;
+        }
+        a = b; Ma = Mb;
+      }
+      place(best ?? 0);
+      if (this.launching) {
+        // on the ground: the whole kite lowered (or raised) until the trailing
+        // edge of the canopy is LAUNCH_TE_CLEARANCE above the grass; the tether
+        // straight from the drum to the bridle point, unloaded
+        const R = rb.R(), te = sub(this.rb.rCanopy, [0.5 * rb.c, 0, 0]);      // canopy centre -> trailing edge
+        const zTE = rb.p[2] + mat3vec(R, te)[2];
+        rb.p = add(rb.p, [0, 0, LAUNCH_TE_CLEARANCE - zTE]);
+        const bp = rb.bridlePoint();
+        this.L = norm(bp);
+        for (let i = 0; i <= N_SEG; i++) { this.x[i] = mul(bp, i / N_SEG); this.v[i] = [0, 0, 0]; }
+        this.T = 0; this.Tground = 0; this.Tfilt = 0; this.Ftether = [0, 0, 0];
+        this.kcuGround = rb.bridlePoint()[2];            // the KCU rests on the grass at this height
+      } else this.kcuGround = undefined;
+      this.x[N_SEG] = rb.bridlePoint(); this.v[N_SEG] = rb.bridleVelocity();
+      this.alphaLowTime = 0; this.alphaHighTime = 0; this.betaOutTime = 0; this.lowAirspeedTime = 0;
+      this.info6 = rb.loads(this.env6dof());
+    }
+
+    // one step of the rigid-body kite: loads once, then the body and the tether
+    // on the substeps (simulateTether), then the same bookkeeping as the ROM
+    step6dof(dt) {
+      const d = this.data, cmd = this.cmd, rb = this.rb, co = this.coeffs6;
+      const R = rb.R();
+      // (no launch speed push, unlike the ROM: the kite rests on the grass and
+      // is towed up -- simulateTether, step -- which keeps the lines loaded; a
+      // forced climb outran its own lift and slackened them)
+      // gusts: Ornstein-Uhlenbeck, ~10 % turbulence, 3 s correlation (as the ROM)
+      const sigma = (cmd.turbulence ?? 0.1) * cmd.windRef, tauG = 3;
+      this.gust += -this.gust / tauG * dt + sigma * Math.sqrt(2 * dt / tauG) * gaussian();
+      const info = this.info6 = rb.loads(this.env6dof());
+      const FaW = mat3vec(R, info.Faero);
+
+      // --- tether + body on substeps ---
+      this.reelTether(dt);
+      this.simulateTether(dt, null, rb);
+
+      this.t += dt;
+      const power = this.Tground * this.vWinch;
+      this.energy += power * dt;
+      this.updateCycle(power, dt);
+      this.checkTouchdown(info.va);
+
+      // --- loss of flight: airspeed and the front collapse. Below the alpha
+      //     grid (or the canopy's lift lost) for COLLAPSE_CLAMP_TIME the kite
+      //     collapses; the free kite after a break also at once more than
+      //     COLLAPSE_GRID_MARGIN below it. Above the alpha grid (deep stall) and
+      //     past the beta grid (sideslip): warnings only, the loads continue as
+      //     a flat plate / blend into drag (RigidKite.loads), nothing runs away.
+      //     u_p, u_s, v_a outside the grids: clamped and flagged only.
+      const ax = co.axis, nb = ax.beta.length, na = ax.alpha.length, gm = COLLAPSE_GRID_MARGIN;
+      this.slackTime = this.T > SLACK_TENSION ? 0 : this.slackTime + dt;
+      this.lowAirspeedTime = info.va < VA_MIN ? (this.lowAirspeedTime || 0) + dt : 0;
+      this.alphaLowTime = info.alpha < ax.alpha[0] ? (this.alphaLowTime || 0) + dt : 0;
+      this.alphaHighTime = info.alpha > ax.alpha[na - 1] ? (this.alphaHighTime || 0) + dt : 0;
+      this.betaOutTime = info.beta < ax.beta[0] || info.beta > ax.beta[nb - 1] ? (this.betaOutTime || 0) + dt : 0;
+      // front collapse also when the canopy's normal load reverses: its
+      // aerodynamic force pushes it onto the bridle (body C_Z > FRONT_COLLAPSE_CZ,
+      // FRD) for COLLAPSE_CLAMP_TIME, the bridle unloads and the leading edge folds
+      // (inside the beta grid and below the top of the alpha grid only: past
+      // them the tables are held at the edge and blended, and say nothing)
+      const loadReversed = info.CF ? info.CF[2] > FRONT_COLLAPSE_CZ : false;
+      this.negLiftTime = loadReversed && this.betaOutTime === 0 && this.alphaHighTime === 0
+        ? (this.negLiftTime || 0) + dt : 0;
+      const wa0 = (d.coeffs6dof.reference || {}).wing_alpha;
+      const alphaWingNow = wa0 ? info.alpha - interpClamped(wa0.u_p, wa0.offset, this.up) : info.alpha;
+      if (!this.collapsed && !this.launching) {
+        // the immediate collapse COLLAPSE_GRID_MARGIN below the alpha grid
+        // only for the free kite after a break; tethered, a short dip is ridden out
+        const free = this.broken !== null;
+        const farAlphaLow = free && info.alpha < ax.alpha[0] - gm;
+        // sideslip past the beta grid and a deep (back) stall past the top of
+        // the alpha grid are warnings only (out.sideslip, out.deepStall), free
+        // kite included: past the grids the loads blend into drag (sideslip) or
+        // continue as a flat plate (deep stall), so nothing runs away, and the
+        // kite can recover. A kite collapses only on a front collapse (alpha
+        // below the grid, or the canopy's lift lost) or with no airspeed.
+        const reason =
+          this.lowAirspeedTime > VA_MIN_TIME ? "no airspeed" :
+          this.alphaLowTime > COLLAPSE_CLAMP_TIME || farAlphaLow ? "front collapse (alpha too low)" :
+          this.negLiftTime > COLLAPSE_CLAMP_TIME ? "front collapse (canopy load reversed)" : "";
+        if (reason) { this.collapsed = true; this.collapseReason = reason; this.reinflateTime = 0; }
+      } else if (this.collapsed && !this.crashed) {
+        // re-inflation: an LEI canopy refills once the flow comes from the front
+        // again -- the wing's own alpha back in REINFLATE_ALPHA, with airspeed
+        // (tethered: the bridle loaded) -- for REINFLATE_TIME; the tables take over
+        const ok = alphaWingNow > REINFLATE_ALPHA[0] && alphaWingNow < REINFLATE_ALPHA[1]
+          && info.va > VA_MIN + 2 && (this.broken !== null || this.T > SLACK_TENSION);
+        this.reinflateTime = ok ? (this.reinflateTime || 0) + dt : 0;
+        if (this.reinflateTime > REINFLATE_TIME) {
+          this.collapsed = false; this.collapseReason = ""; this.reinflated = (this.reinflated || 0) + 1;
+          this.reinflateTime = 0; this.alphaLowTime = 0; this.negLiftTime = 0; this.lowAirspeedTime = 0;
+        }
+      }
+
+      // --- outputs (the ROM's fields, plus q, omega and the clamp flags) ---
+      const Rn = rb.R();
+      const posN = this.pos, rN = norm(posN), erN = mul(posN, 1 / rN), vB = this.v[N_SEG];
+      const et = [-Rn[2], -Rn[5], -Rn[8]], ex = [Rn[0], Rn[3], Rn[6]], ey = [Rn[1], Rn[4], Rn[7]];
+      const vaVec = mul(info.vaW, -1);                   // the air relative to the kite (CoM)
+      const dHat = unit(vaVec), qS = Math.max(info.qS, 1e-9);
+      const Dm = dot(FaW, dHat), Lm = norm(sub(FaW, mul(dHat, Dm)));
+      const aDeg = info.alpha * 180 / Math.PI;
+      // the wing's own angle of attack (the ROM's; its stall angle is on it): the tables'
+      // alpha is the rigid body's in the powered trim's frame, and depowering rotates the
+      // wing inside the body (u_p 2.5: ~12.5 deg there where the wing flies at ~0 deg)
+      const wa = (d.coeffs6dof.reference || {}).wing_alpha;
+      const alphaWing = wa ? info.alpha - interpClamped(wa.u_p, wa.offset, this.up) : info.alpha;
+      const aBox = co.validity.alpha || [ax.alpha[0], ax.alpha[ax.alpha.length - 1]];
+      const mWingNodes = ((d.coeffs6dof.rigid_body.mass_breakdown || {}).wing_nodes) ?? this.mWing;
+      this.out = {
+        t: this.t, height: posN[2], r: rN, L: this.L,
+        elevation: Math.asin(clamp(erN[2], -1, 1)) * 180 / Math.PI,
+        azimuth: Math.atan2(erN[1], erN[0]) * 180 / Math.PI,
+        vTau: norm(perp(vB, erN)), vr: dot(vB, erN),
+        va: info.va, vw: this.wind(rb.p[2])[0], T: this.T, Tground: this.Tground, power, energy: this.energy,
+        alphaDeg: aDeg, CL: Lm / qS, CD: Dm / qS,
+        rollDeg: Math.asin(clamp(dot(ey, erN), -1, 1)) * 180 / Math.PI,   // span axis out of the tangent plane
+        turnRate: -dot(rb.bodyToWorld(rb.omega), et),       // yaw rate about the wing's up axis (+: right turn, as the ROM's w)
+        Lmin: TETHER_MIN, Lmax: d.tether.length_max,
+        winchMode: cmd.winchMode, forceSet: this.forceActive, overspeed: this.vWinch > d.winch.speed_max + 0.05,
+        phase: cmd.winchMode === "auto" ? this.phase : null, cycle: this.cycle,
+        us: this.us, up: this.up, vWinch: this.vWinch, taut: this.T > SLACK_TENSION, launching: this.launching,
+        saturated: false, crashed: this.crashed, collapsed: this.collapsed, collapseReason: this.collapseReason,
+        betaDeg: info.beta * 180 / Math.PI, sag: this.L - rN,
+        sideslip: this.betaOutTime > 0,                   // past the beta grid (tethered: warning only)
+        deepStall: this.alphaHighTime > 0,                // past the top of the alpha grid (warning only)
+        reinflated: this.reinflated || 0,                 // collapses recovered so far
+        alphaValid: info.alpha >= aBox[0] && info.alpha <= aBox[1],
+        alphaWingDeg: alphaWing * 180 / Math.PI,
+        stalled: alphaWing > d.rom.params.angle_of_attack_stall,
+        overload: this.T > d.tether.force_max,
+        va_vec: vaVec, Fbridle: mul(add(FaW, [0, 0, -mWingNodes * G]), -1), er: et, heading: unit(perp(ex, et)),
+        model: "6dof", q: rb.q.slice(), omega: rb.omega.slice(),
+        clamped: info.clamped, clampedAxes: STATIC_AXES.filter((_, i) => info.staticMask & (1 << i)),
+        ...this.breakOut(),
       };
     }
 
     // XPBD: inner nodes with weight and drag, kite with its own forces,
     // segments that only pull; node 0 pinned at the drum.
-    simulateTether(dt, FkiteExt) {
-      const N = N_SEG, x = this.x, v = this.v;
-      const l0 = this.L / N;
-      const mNode = this.tetherMassPerM * l0;
+    // 6dof: node N is the rigid body's bridle point, not a particle; the top
+    // segment is an XPBD rigid-body constraint (RigidKite.solveDistance). After
+    // a break the cut segment's constraint is skipped: cut at the top (the weak
+    // link), the body flies free and node N only follows its bridle point.
+    simulateTether(dt, FkiteExt, rb = null) {
+      const N = N_SEG, x = this.x, v = this.v, cut = this.broken;
+      const l0 = []; for (let j = 0; j < N; j++) l0.push(this.segLength(j));
+      // each node carries half of the segments on either side (the cut one's
+      // halves stay with its two ends)
+      const mNode = [0]; for (let i = 1; i < N; i++) mNode.push(this.tetherMassPerM * (l0[i - 1] + l0[i]) / 2);
       // segment drag (cross-flow, local wind), half to each end node; fixed over the step
       const Fn = []; for (let i = 0; i <= N; i++) Fn.push([0, 0, 0]);
       for (let j = 0; j < N; j++) {
+        if (j === cut) continue;
         const xa = x[j], xb = x[j + 1];
         const seg = sub(xb, xa), len = norm(seg), e = len > 1e-9 ? mul(seg, 1 / len) : [0, 0, 1];
         const mid = mul(add(xa, xb), 0.5), vmid = mul(add(v[j], v[j + 1]), 0.5);
         const vaS = perp(sub(this.wind(mid[2]), vmid), e);
-        const f = mul(vaS, 0.5 * airDensity(mid[2]) * CD_TETHER * this.data.tether.diameter * l0 * norm(vaS));
+        const f = mul(vaS, 0.5 * airDensity(mid[2]) * CD_TETHER * this.data.tether.diameter * l0[j] * norm(vaS));
         Fn[j] = add(Fn[j], mul(f, 0.5)); Fn[j + 1] = add(Fn[j + 1], mul(f, 0.5));
       }
-      const mKite = this.m + mNode / 2;
-      const invM = [0]; for (let i = 1; i < N; i++) invM.push(1 / mNode); invM.push(1 / mKite);
+      // ROM: node N is the kite with the top half-segment; 6dof: the body (no particle mass)
+      const mKite = this.m + this.tetherMassPerM * l0[N - 1] / 2;
+      const invM = [0]; for (let i = 1; i < N; i++) invM.push(1 / mNode[i]); invM.push(rb ? 0 : 1 / mKite);
       const acc = [[0, 0, 0]];
       for (let i = 1; i <= N; i++) {
-        const F = i === N ? add(FkiteExt, Fn[N]) : add(Fn[i], [0, 0, -mNode * G]);
+        const F = i === N ? (rb ? [0, 0, 0] : add(FkiteExt, Fn[N])) : add(Fn[i], [0, 0, -mNode[i] * G]);
         acc.push(mul(F, invM[i]));
       }
+      // the top half-segment's drag, at the bridle point (none once the top segment is cut)
+      if (rb && cut !== N - 1) rb.addBridleForce(Fn[N]);
+      const nFree = rb ? N - 1 : N;                        // particles integrated here
       const hs = dt / SUBSTEPS;
-      const alphaT = (l0 / this.EA) / (hs * hs);           // XPBD compliance / h^2
+      const alphaT = l0.map((l) => (l / this.EA) / (hs * hs));   // XPBD compliance / h^2
       let fTop = [0, 0, 0], tBot = 0;
       const lam = new Float64Array(N);
       for (let s = 0; s < SUBSTEPS; s++) {
         const prev = x.map((p) => p.slice());
-        for (let i = 1; i <= N; i++) {
+        for (let i = 1; i <= nFree; i++) {
           v[i] = add(v[i], mul(acc[i], hs));
           x[i] = add(x[i], mul(v[i], hs));
         }
+        if (rb) { rb.integrate(hs); x[N] = rb.bridlePoint(); }
         lam.fill(0);
         for (let it = 0; it < ITERATIONS; it++) {
           const down = it % 2 === 0;   // alternate sweep direction
           for (let jj = 0; jj < N; jj++) {
             const j = down ? N - 1 - jj : jj;
+            if (j === cut) continue;                         // broken
             const ia = j, ib = j + 1;
+            if (rb && ib === N) {
+              const dl = rb.solveDistance(x[ia], invM[ia], l0[j], lam[j], alphaT[j], true);
+              if (dl !== 0) { lam[j] += dl; x[ia] = sub(x[ia], mul(rb.nC, dl * invM[ia])); x[N] = rb.bridlePoint(); }
+              continue;
+            }
             const dvec = sub(x[ib], x[ia]), len = norm(dvec);
             if (len < 1e-9) continue;
-            const Cc = len - l0;
+            const Cc = len - l0[j];
             if (Cc <= 0 && lam[j] === 0) continue;           // rope: no push
             const n = mul(dvec, 1 / len);
-            let dl = (-Cc - alphaT * lam[j]) / (invM[ia] + invM[ib] + alphaT);
+            let dl = (-Cc - alphaT[j] * lam[j]) / (invM[ia] + invM[ib] + alphaT[j]);
             if (lam[j] + dl > 0) dl = -lam[j];               // tension only (lambda <= 0)
             lam[j] += dl;
             x[ia] = sub(x[ia], mul(n, dl * invM[ia]));
@@ -615,8 +1293,18 @@
         }
         // ground: the line lies on the grass
         for (let i = 1; i < N; i++) if (x[i][2] < 0.02) x[i][2] = 0.02;
-        for (let i = 1; i <= N; i++) v[i] = mul(sub(x[i], prev[i]), 1 / hs);
-        for (let i = 1; i < N; i++) if (x[i][2] <= 0.02) v[i] = [0, 0, Math.max(v[i][2], 0)];
+        // launching: the KCU rests on the grass (the bridle point no lower than
+        // its start), so the canopy fills and loads the lines before it lifts off
+        if (rb && this.launching && this.kcuGround !== undefined) { rb.solveGround(this.kcuGround); x[N] = rb.bridlePoint(); }
+        for (let i = 1; i <= nFree; i++) v[i] = mul(sub(x[i], prev[i]), 1 / hs);
+        if (rb) { rb.updateVelocities(hs); x[N] = rb.bridlePoint(); v[N] = rb.bridleVelocity(); }
+        // on the grass: Coulomb friction on the line's weight (sticks when
+        // slow; a line dragged along the ground slides instead of anchoring)
+        const dvFric = MU_GROUND * G * hs;
+        for (let i = 1; i < N; i++) if (x[i][2] <= 0.02) {
+          const vh = Math.hypot(v[i][0], v[i][1]), f = vh > dvFric ? 1 - dvFric / vh : 0;
+          v[i] = [v[i][0] * f, v[i][1] * f, Math.max(v[i][2], 0)];
+        }
         // tensions: -lambda / h^2 along the segment
         const nTop = unit(sub(x[N - 1], x[N]));
         fTop = add(fTop, mul(nTop, -lam[N - 1] / (hs * hs)));
@@ -638,5 +1326,7 @@
     spare = v * f; return u * f;
   }
 
-  globalThis.KitePhysics = { interp, KiteSim, makeRom, windSpeed, airDensity, N_SEG, vec: { add, sub, mul, dot, cross, norm, unit } };
+  globalThis.KitePhysics = { interp, KiteSim, makeRom, windSpeed, airDensity, N_SEG, vec: { add, sub, mul, dot, cross, norm, unit },
+    makeCoeffs6dof, RigidKite, AD_TO_WORLD, SUBSTEPS, ITERATIONS,
+    mat: { mat3vec, mat3Tvec, mat3mul, mat3inv, quatMul, quatToMat, matToQuat, quatNormalize } };
 })();
