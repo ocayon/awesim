@@ -69,8 +69,12 @@ validity, turn-rate law from tethered flight): qualitative too.
    This writes `web/kite_data.js` (ROM, limits, shapes, wind profile, optimum table
    and ghost paths from `results/LEI-V3-KITE/optimization/power_curve_awesim`), and,
    if AWETrim has it, the 6-DOF coefficient file `data/LEI-V3-KITE/kite_6dof_coeffs.json`
-   as `KITE_DATA.coeffs6dof`. To refresh only that block (plain Python, no AWETrim
-   environment): `python export_kite_data.py --coeffs6dof-only --coeffs6dof FILE`.
+   as `KITE_DATA.coeffs6dof`. `--rigid-variant NAME=FILE` adds another coefficient
+   file's rigid body as a mass variant (`&rigid=NAME`); the release data has
+   `flown2019=<AWETrim>/results/LEI-V3-KITE/identification/wireframe/rom_6dof/kite_6dof_coeffs.json`
+   (the identification's own output, before the re-mass to system.yaml). To refresh
+   only the 6-DOF blocks (plain Python, no AWETrim environment):
+   `python export_kite_data.py --coeffs6dof-only --coeffs6dof FILE [--rigid-variant ...]`.
 
 2. Build the single file:
 
@@ -94,6 +98,10 @@ Headless, plain Node.js (LTS, no npm packages): the scripts load `web/kite_data.
 `--data FILE` (or `AWESIM_KITE_DATA`) points them at another `kite_data.js`. Without
 `KITE_DATA.coeffs6dof` the 6-DOF checks are skipped. GitHub Actions runs them on every
 push (`.github/workflows/tests.yml`).
+
+## Changes
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## Third-party
 

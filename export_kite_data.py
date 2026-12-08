@@ -63,6 +63,7 @@ COEFFS_6DOF = Path("data") / KITE / "kite_6dof_coeffs.json"
 COEFFS_6DOF_KEEP = ("format", "version", "reference", "body_frame", "controls", "rigid_body",
                     "tables", "validity", "assumptions", "check_points")
 COEFFS_6DOF_PREFIX = "globalThis.KITE_DATA.coeffs6dof = "
+VARIANTS_PREFIX = "globalThis.KITE_DATA.rigid_body_variants = "
 
 
 def load_yaml(path: Path) -> dict:
@@ -298,10 +299,32 @@ def write_kite_data(out: Path, data: dict, coeffs6dof: dict | None) -> None:
     out.write_text(text, encoding="utf-8")
 
 
+def rigid_variants(specs) -> dict:
+    """``{name: rigid_body}`` from ``NAME=FILE`` specs: other mass sets of the
+    same tables (a coefficient file whose ``rigid_body`` the game swaps in with
+    ``&rigid=NAME``)."""
+    out = {}
+    for spec in specs or []:
+        name, _, path = spec.partition("=")
+        if not name or not path:
+            raise SystemExit(f"--rigid-variant wants NAME=FILE, got {spec!r}")
+        out[name] = json.loads(Path(path).read_text(encoding="utf-8"))["rigid_body"]
+    return out
+
+
+def write_variants(out: Path, variants: dict) -> None:
+    """Swap (or add) the rigid_body_variants line of an existing kite_data.js."""
+    lines = [ln for ln in out.read_text(encoding="utf-8").splitlines(keepends=True)
+             if not ln.startswith(VARIANTS_PREFIX)]
+    if variants:
+        lines.append(VARIANTS_PREFIX + json.dumps(variants, separators=(",", ":")) + ";\n")
+    out.write_text("".join(lines), encoding="utf-8")
+
+
 def replace_coeffs_6dof(out: Path, coeffs6dof: dict) -> None:
     """Swap (or add) the coeffs6dof line of an existing kite_data.js."""
     lines = [ln for ln in out.read_text(encoding="utf-8").splitlines(keepends=True)
-             if not ln.startswith(COEFFS_6DOF_PREFIX)]
+             if not ln.startswith(COEFFS_6DOF_PREFIX) and not ln.startswith(VARIANTS_PREFIX)]
     out.write_text("".join(lines) + coeffs_6dof_line(coeffs6dof), encoding="utf-8")
 
 
@@ -313,11 +336,16 @@ def main() -> None:
                     help=f"6-DOF coefficient file (default: <awetrim>/{COEFFS_6DOF.as_posix()})")
     ap.add_argument("--coeffs6dof-only", action="store_true",
                     help="only replace KITE_DATA.coeffs6dof in the existing --out file")
+    ap.add_argument("--rigid-variant", action="append", metavar="NAME=FILE",
+                    help="a mass variant of the 6-DOF kite: FILE's rigid_body as "
+                         "KITE_DATA.rigid_body_variants[NAME] (the game's &rigid=NAME); repeatable")
     args = ap.parse_args()
+    variants = rigid_variants(args.rigid_variant)
     coeffs_path = args.coeffs6dof or args.awetrim / COEFFS_6DOF
     if args.coeffs6dof_only:
         coeffs = export_coeffs_6dof(coeffs_path)
         replace_coeffs_6dof(args.out, coeffs)
+        write_variants(args.out, variants)
         print(f"wrote {args.out}: coeffs6dof from {coeffs_path} ({coeffs['source']['bytes'] / 1e6:.2f} MB"
               f"{', PARTIAL sweep: a trial file, do not commit' if coeffs['source']['partial_sweep'] else ''})")
         return
@@ -399,6 +427,7 @@ def main() -> None:
     else:
         print(f"no 6-DOF coefficients: {coeffs_path} missing (model '6dof' unavailable)")
     write_kite_data(args.out, data, coeffs)
+    write_variants(args.out, variants)
     print(f"wrote {args.out} ({len(shapes['u_p'])} x {len(shapes['u_s'])} deformed shapes, "
           f"{len(shapes['ribs'])} ribs, {len(shapes['lines'])} bridle segments)")
 
