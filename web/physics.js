@@ -21,8 +21,10 @@
 // airflow lined up with h; when the lift cannot (low tension at the window
 // edge, falling back), sideslip builds up. Past a sideslip limit, too little
 // airspeed or a front collapse, the kite COLLAPSES: no lift, tumbling drag, no steering. It falls; no recovery.
-// (6-DOF: only a front collapse or no airspeed collapses it; it falls KCU first,
-// drag at the canopy, and re-inflates once the flow comes from the front again.)
+// (6-DOF: only a front collapse or no airspeed collapses the tethered kite; it falls
+// KCU first, drag at the canopy, and re-inflates once the flow comes from the front
+// again. The free kite after a break does not collapse: it stalls, dives and glides
+// on the tables and the flat-plate / drag blends past them.)
 //
 // Per step:
 //  * apparent wind v_a = v_w(z) - v_kite; ROM C_L, C_D at (alpha, u_p, u_s);
@@ -54,11 +56,12 @@
   const E_TETHER = 132e9;                 // [Pa] AWETrim's default
   const CD_TETHER = 1.1;                  // cross-flow drag coefficient
   const MU_GROUND = 0.5;                  // friction of the line on the grass (a guess)
-  // Ground station, automatic winch (generic controllers, no drivetrain model):
-  //  * reel-out: force-speed curve v = sqrt(T_ground / k): the kite pulls
-  //    harder, the drum pays out faster. T ~ v^2 is the shape of the
-  //    constant-wind optimum (reel-out at a third of the wind speed);
-  //  * reel-in: a PI controller holds the tension at F_in.
+  // Ground station, automatic winch (generic controllers, no drivetrain model).
+  // Reel-out: three force regions. Below the minimum force F_min the drum reels
+  // in to hold it (PI); above it, it follows the force-speed curve (the kite
+  // pulls harder, the drum pays out faster); at the rating it holds the rating
+  // and reels out as fast as that takes (PI, to the drive's top speed).
+  // Reel-in: constant force (a PI holds F_min x scaleIn) or constant speed.
   // Both stay within the winch's speed and acceleration envelope.
   const WINCH_FORCE_GAIN = 1000;          // [N/(m/s)] PI: 1 m/s per kN of error
   const WINCH_INTEGRAL_TIME = 1.5;        // [s] PI integral action
@@ -85,7 +88,12 @@
   const OVERSPEED_DEPOWER_LEAK = 4;       // [s] the integral relaxes once well below the limit
   const OVERLOAD_AS_SPEED = 1000;         // [N per m/s] tension above the rating counts as this much overspeed
   // Without an optimum table: a guessed T ~ v^2 curve and fixed setpoints.
-  const PUMP_DEFAULTS = { curveK: 6000 / 3.5 ** 2, forceIn: 2500, upOut: 1.95, upIn: 2.6,
+  // F_min (forceMin) is the optimum's lowest reel-in tension at the wind (its
+  // reel-in near the zenith; forceIn, its mean, includes the transition after
+  // the reel-out). Reel-in strategy (inMode): "force" holds F_min, "speed" reels
+  // in at speedIn (the optimum's mean reel-in speed); scaleIn scales either,
+  // scaleOut the reel-out curve's tension.
+  const PUMP_DEFAULTS = { curveK: 6000 / 3.5 ** 2, forceIn: 2500, forceMin: 900, speedIn: 4, inMode: "force", upOut: 1.95, upIn: 2.6,
     autoSwitch: true, lengthOut: 350, lengthIn: 200, scaleOut: 1, scaleIn: 1 };
 
   function buildOptimumLaws(data) {
@@ -139,7 +147,6 @@ const FRONT_COLLAPSE_CZ = 0.05;
 // in this range [rad], with airspeed (tethered: some tension) for REINFLATE_TIME
 const REINFLATE_ALPHA = [-2 * Math.PI / 180, 12 * Math.PI / 180];
 const REINFLATE_TIME = 1.0;            // [s]
-  const COLLAPSE_GRID_MARGIN = 10 * Math.PI / 180;   // [rad] 6dof: the free kite this far below the alpha grid: front collapse at once
   // Tether break (training): one segment's constraint is removed. The kite
   // flies on with the piece above the break (none for the weak link at the
   // KCU), the drum keeps the piece below. The free kite is the slack-tether
@@ -675,7 +682,7 @@ const REINFLATE_TIME = 1.0;            // [s]
         autoDepower: prev.autoDepower ?? true,          // auto winch: it sets the depower too (Easy), or the pilot does (Hard)
         pump: { ...PUMP_DEFAULTS, ...(prev.pump || {}) } };
       this.Tfilt = this.Tground;
-      this.vInt = 0;
+      this.vInt = 0; this.vIntHi = 0;
       this.upOver = 0;                                // auto depower: overspeed depower (integral)
       this.phase = "out";                             // pumping phase (auto winch)
       this.cycle = { phase: null, open: false, tStart: 0, eStart: 0, Lstart: 0, Lpeak: 0, eOut: 0, eIn: 0,
@@ -751,11 +758,32 @@ const REINFLATE_TIME = 1.0;            // [s]
       if (phase === this.phase) return;
       this.phase = phase;
       if (this.cmd.autoDepower) this.cmd.up = phase === "out" ? this.cmd.pump.upOut : this.cmd.pump.upIn;
-      this.vInt = this.vWinch;
+      this.vInt = this.vWinch; this.vIntHi = this.vWinch;
     }
     // the auto winch's first reel-out, after the launch (preparation, not a cycle)
     startReelOut() {
       this.phase = "in"; this.setPhase("out");
+    }
+
+    // The auto winch's laws at the set wind, for the controller and the plot:
+    // out(T) the reel-out curve's speed at ground tension T (scaled; 0 at the
+    // bottom, its speed at the rating above it), outTension(v) its inverse,
+    // outOpt(T) the optimum's (unscaled) curve; the minimum force and the rating
+    // (the reel-out's lower and upper force limits); the reel-in setpoint (inMode,
+    // force or speed); the optimum's mean operating points [v, T].
+    winchLaw() {
+      const d = this.data, pc = this.cmd.pump, opt = this.optimum, w = this.cmd.windRef, vmax = d.winch.speed_max;
+      const cap = d.tether.force_max, fit = opt && opt.fit ? opt.fit(w) : null, lin = fit && fit[0] > 0;
+      const curve = (scale) => lin ? (T) => clamp(fit[0] * Math.min(T, cap) / scale + fit[1], 0, vmax)
+                                   : (T) => Math.min(Math.sqrt(Math.max(Math.min(T, cap), 0) / (pc.curveK * scale)), vmax);
+      const inverse = (scale) => lin ? (v) => (v - fit[1]) / fit[0] * scale : (v) => pc.curveK * v * v * scale;
+      return {
+        out: curve(pc.scaleOut), outTension: inverse(pc.scaleOut), outOpt: curve(1),
+        forceMin: pc.forceMin, forceMax: cap, vDriveMax: V_DRIVE_MAX,
+        inMode: pc.inMode, forceIn: pc.forceMin * pc.scaleIn, speedIn: pc.speedIn * pc.scaleIn,
+        optOut: opt ? [opt.at("reel_out_speed", w), opt.at("reel_out_tension", w)] : null,
+        optIn: opt ? [opt.at("reel_in_speed", w), opt.at("reel_in_tension", w)] : null,
+      };
     }
 
     // Tether lengths [m] where reel-out starts and ends: the optimum's at the
@@ -840,20 +868,21 @@ const REINFLATE_TIME = 1.0;            // [s]
           pc.lengthIn = opt.at("length_min", cmd.windRef); pc.lengthOut = opt.at("length_max", cmd.windRef);
           pc.upOut = opt.at("reel_out_depower", cmd.windRef); pc.upIn = opt.at("reel_in_depower", cmd.windRef);
           pc.curveK = opt.curveK(cmd.windRef); pc.forceIn = opt.forceIn(cmd.windRef);
+          pc.speedIn = -opt.at("reel_in_speed", cmd.windRef);
+          pc.forceMin = this.data.optimum.reel_in_tension_min ? opt.at("reel_in_tension_min", cmd.windRef) : pc.forceIn;
         }
         if (this.phase === "out") {
-          // the curve (W/S scale its tension); the rating is the drive's torque limit below
-          const Tc = this.Tfilt / pc.scaleOut, fit = opt && opt.fit ? opt.fit(cmd.windRef) : null;
-          let vCurve;
-          if (fit && fit[0] > 0) {
-            vCurve = clamp(fit[0] * Tc + fit[1], 0, d.winch.speed_max);
-            this.forceActive = Math.min((vCurve - fit[1]) / fit[0] * pc.scaleOut, cap);
-          } else {
-            vCurve = Math.sqrt(Math.max(Tc, 0) / pc.curveK);
-            this.forceActive = Math.min(pc.curveK * vCurve * vCurve * pc.scaleOut, cap);
-          }
-          vSet = this.t < this.holdUntil ? this.vWinch : vCurve;
-          this.vInt = this.vWinch;
+          // the curve (W/S scale its tension) between the minimum force and the
+          // rating; min / max selectors with anti-windup make the switches bumpless
+          const law = this.winchLaw(), T = this.Tfilt, vMid = law.out(T);
+          const eLo = (T - law.forceMin) / WINCH_FORCE_GAIN;          // below F_min: reel in to hold it
+          this.vInt = clamp(this.vInt + eLo / WINCH_INTEGRAL_TIME * dt, d.winch.speed_min - eLo, vMid - eLo);
+          const vLo = this.vInt + eLo;
+          const eHi = (T - cap) / WINCH_FORCE_GAIN;                   // at the rating: reel out to hold it
+          this.vIntHi = clamp(this.vIntHi + eHi / WINCH_INTEGRAL_TIME * dt, vLo - eHi, V_DRIVE_MAX - eHi);
+          const vOut = this.vIntHi + eHi;
+          this.forceActive = vOut < vMid - 1e-6 ? law.forceMin : vOut > vMid + 1e-6 ? cap : Math.min(law.outTension(vMid), cap);
+          vSet = this.t < this.holdUntil ? this.vWinch : vOut;
           // in overspeed or overload the KCU depowers what the drive cannot take (PI);
           // with manual depower (Hard) that is the pilot's job
           if (cmd.autoDepower) {
@@ -862,9 +891,14 @@ const REINFLATE_TIME = 1.0;            // [s]
             else this.upOver *= 1 - dt / OVERSPEED_DEPOWER_LEAK;
             cmd.up = clamp(pc.upOut + OVERSPEED_DEPOWER_P * Math.max(over, 0) + this.upOver, pc.upOut, d.controls.depower_range[1]);
           }
+        } else if (pc.inMode === "speed") {
+          // constant reel-in speed (W/S scale it); the tension follows
+          if (cmd.autoDepower) cmd.up = pc.upIn;
+          vSet = -pc.speedIn * pc.scaleIn;
+          this.vInt = this.vWinch;                        // a bumpless switch to force control
         } else {
           if (cmd.autoDepower) cmd.up = pc.upIn;
-          this.forceActive = pc.forceIn * pc.scaleIn;
+          this.forceActive = pc.forceMin * pc.scaleIn;
           const err = (this.Tfilt - this.forceActive) / WINCH_FORCE_GAIN;
           // integrator clamped to the envelope (no wind-up)
           this.vInt = clamp(this.vInt + err / WINCH_INTEGRAL_TIME * dt, d.winch.speed_min - err, d.winch.speed_max - err);
@@ -1139,13 +1173,16 @@ const REINFLATE_TIME = 1.0;            // [s]
       this.checkTouchdown(info.va);
 
       // --- loss of flight: airspeed and the front collapse. Below the alpha
-      //     grid (or the canopy's lift lost) for COLLAPSE_CLAMP_TIME the kite
-      //     collapses; the free kite after a break also at once more than
-      //     COLLAPSE_GRID_MARGIN below it. Above the alpha grid (deep stall) and
+      //     grid (or the canopy's lift lost) for COLLAPSE_CLAMP_TIME the tethered
+      //     kite collapses. The free kite after a break does not: released, it
+      //     stalls (little airspeed, alpha through the top of the grid), dives
+      //     (below the grid, the canopy load reversed) and settles into a glide
+      //     on the tables, steerable; collapsing it there left it uncontrollable
+      //     for good (no re-inflation from the KCU-first fall). Above the alpha grid (deep stall) and
       //     past the beta grid (sideslip): warnings only, the loads continue as
       //     a flat plate / blend into drag (RigidKite.loads), nothing runs away.
       //     u_p, u_s, v_a outside the grids: clamped and flagged only.
-      const ax = co.axis, nb = ax.beta.length, na = ax.alpha.length, gm = COLLAPSE_GRID_MARGIN;
+      const ax = co.axis, nb = ax.beta.length, na = ax.alpha.length;
       this.slackTime = this.T > SLACK_TENSION ? 0 : this.slackTime + dt;
       this.lowAirspeedTime = info.va < VA_MIN ? (this.lowAirspeedTime || 0) + dt : 0;
       this.alphaLowTime = info.alpha < ax.alpha[0] ? (this.alphaLowTime || 0) + dt : 0;
@@ -1161,11 +1198,7 @@ const REINFLATE_TIME = 1.0;            // [s]
         ? (this.negLiftTime || 0) + dt : 0;
       const wa0 = (d.coeffs6dof.reference || {}).wing_alpha;
       const alphaWingNow = wa0 ? info.alpha - interpClamped(wa0.u_p, wa0.offset, this.up) : info.alpha;
-      if (!this.collapsed && !this.launching) {
-        // the immediate collapse COLLAPSE_GRID_MARGIN below the alpha grid
-        // only for the free kite after a break; tethered, a short dip is ridden out
-        const free = this.broken !== null;
-        const farAlphaLow = free && info.alpha < ax.alpha[0] - gm;
+      if (!this.collapsed && !this.launching && this.broken === null) {
         // sideslip past the beta grid and a deep (back) stall past the top of
         // the alpha grid are warnings only (out.sideslip, out.deepStall), free
         // kite included: past the grids the loads blend into drag (sideslip) or
@@ -1174,7 +1207,7 @@ const REINFLATE_TIME = 1.0;            // [s]
         // below the grid, or the canopy's lift lost) or with no airspeed.
         const reason =
           this.lowAirspeedTime > VA_MIN_TIME ? "no airspeed" :
-          this.alphaLowTime > COLLAPSE_CLAMP_TIME || farAlphaLow ? "front collapse (alpha too low)" :
+          this.alphaLowTime > COLLAPSE_CLAMP_TIME ? "front collapse (alpha too low)" :
           this.negLiftTime > COLLAPSE_CLAMP_TIME ? "front collapse (canopy load reversed)" : "";
         if (reason) { this.collapsed = true; this.collapseReason = reason; this.reinflateTime = 0; }
       } else if (this.collapsed && !this.crashed) {

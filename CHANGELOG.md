@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.2.0
+
+- **The free kite stays steerable after a tether break.** The collapse checks are for
+  the tethered kite only. Released, the kite stalls, dives and settles into a glide
+  that the KCU steers; before, the stall or the dive collapsed it ("no airspeed",
+  "canopy load reversed") and it never re-inflated.
+- **Winch plot** (#18): tension over reel speed, bottom right (`F` hides it). The
+  reel-out curve (scaled by `W/S`) over the optimum's (dashed), the reel-in setpoint,
+  the optimum's mean operating points (rings), and the drum's path over the last 20 s
+  with its operating point now.
+- **Winch force limits** (#18): on the reel-out, below the minimum force the drum
+  reels in to hold it (before, it stood still), and at the tether rating it holds the
+  rating and reels out as fast as that takes (before, its command stopped at the top
+  reel-out speed). The minimum force is the optimum's lowest reel-in tension at the
+  wind (about 0.9-1.2 kN).
+- **Reel-in strategies** (#18): constant force, at the minimum force (before: the
+  optimum's mean reel-in tension, 2.1 kN at 8 m/s, which a kite near the zenith
+  cannot pull) or constant speed (the optimum's mean reel-in speed); `V` switches,
+  `W/S` scale either.
+
 ## v1.1.0
 
 - **Hard mode: automatic winch, manual depower.** The winch is automatic in both

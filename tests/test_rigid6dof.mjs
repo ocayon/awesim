@@ -138,19 +138,24 @@ if (KITE_DATA && KITE_DATA.coeffs6dof) {
 //     Weak link (top segment): the body flies free (no tether force, no tether
 //     drag on it), node N follows its bridle point; rupture lower down: the
 //     body drags the piece above the break. All: finite, the drum trips, the
-//     kite ends on or above the ground without running away (it leaves the
-//     tables' grids and collapses: qualitative). Also a weak link 2 s into a
-//     crosswind start, which yaws out into sideslip at once ---
-function breakFlight(seg, { tBreak = 10, cross = false, wind = 8, us = 0 } = {}) {
+//     kite ends on or above the ground without running away and does not
+//     collapse (it stalls, dives and glides on the tables: qualitative). Also a
+//     weak link 2 s into a crosswind start, which yaws out into sideslip at once.
+//     usAfter: steering from 8 s after the break on, the ground-track turn ---
+function breakFlight(seg, { tBreak = 10, cross = false, wind = 8, us = 0, usAfter = null } = {}) {
   const sim = new K.KiteSim(KITE_DATA, { model: "6dof", windRef: wind, tetherLength: 200, elevationDeg: 30, speed: 20, depower: 1.5, headingUp: !cross });
   sim.cmd.turbulence = 0; sim.cmd.winchMode = "auto"; sim.startReelOut();
   const rb = sim.rb, N = K.N_SEG, addBridle = rb.addBridleForce.bind(rb);
   let bridleDrag = 0;
   rb.addBridleForce = (F) => { bridleDrag++; addBridle(F); };
-  const r = { finite: true, maxTafter: 0, maxVaAfter: 0, maxNodeGap: 0, minNodeZ: Infinity, collapse: null, lBefore: 0, lCut: 0 };
+  const r = { finite: true, maxTafter: 0, maxVaAfter: 0, maxNodeGap: 0, minNodeZ: Infinity, collapse: null, lBefore: 0, lCut: 0, track0: null, turn: 0 };
+  const track = () => Math.atan2(rb.v[1], rb.v[0]);
   for (let k = 0; k < (tBreak + 15) * 240 && !sim.crashed; k++) {
     if (k === tBreak * 240) { r.lBefore = sim.L; sim.breakTether(seg); r.lCut = sim.L; bridleDrag = 0; }
-    sim.cmd.us = us;
+    const steer = usAfter !== null && k >= (tBreak + 8) * 240;
+    if (steer && r.track0 === null) r.track0 = track();
+    if (steer) r.turn = Math.max(r.turn, Math.abs(Math.atan2(Math.sin(track() - r.track0), Math.cos(track() - r.track0))));
+    sim.cmd.us = steer ? usAfter : us;
     sim.step(1 / 240);
     const o = sim.out;
     if (![o.height, o.alphaDeg, o.betaDeg, o.va, o.T, o.Tground, ...o.q, ...o.omega, ...sim.nodes.flat(), ...sim.v.flat()].every(Number.isFinite)) { r.finite = false; break; }
@@ -177,6 +182,7 @@ if (KITE_DATA && KITE_DATA.coeffs6dof) {
     check(maxVaAfter < 60, `6dof ${name}: the free kite ran away (v_a up to ${maxVaAfter} m/s)`);
     check(minNodeZ >= 0.02 - 1e-12, `6dof ${name}: a tether node went below the grass (${minNodeZ} m)`);
     check(maxNodeGap < 1e-9, `6dof ${name}: node N left the bridle point (${maxNodeGap} m)`);
+    check(collapse === null, `6dof ${name}: the free kite collapsed (${collapse})`);
     if (weak) {
       check(maxTafter === 0, `6dof weak link: tether force on the free body (${maxTafter} N)`);
       check(bridleDrag === 0, `6dof weak link: tether drag applied to the free body (${bridleDrag} steps)`);
@@ -185,6 +191,10 @@ if (KITE_DATA && KITE_DATA.coeffs6dof) {
       check(bridleDrag > 0, "6dof rupture: no drag of the carried line on the body");
     }
   }
+  // the free kite steers: 7 s of u_s 0.2 from 8 s after a weak-link release turn its ground track
+  const st = breakFlight(N - 1, { usAfter: 0.2 });
+  console.log(`6dof free kite steering: ground track turned ${fmt(st.turn * 180 / Math.PI, 0)} deg, collapse ${st.collapse}`);
+  check(st.finite && st.turn > 15 * Math.PI / 180, `6dof free kite steering: ground track turned only ${st.turn * 180 / Math.PI} deg`);
 } else console.log("6dof tether break: SKIP (no coeffs6dof in the kite data)");
 
 // --- Hard: the auto winch with manual depower. The winch switches phase and
@@ -214,6 +224,23 @@ if (KITE_DATA && KITE_DATA.coeffs6dof) {
   check(hard.sim.phase === "in", "6dof manual depower: the phase switch did not take");
   check(Math.abs(easy.ups[1] - pc.upIn) < 1e-12, `6dof auto depower: reel-in depower ${easy.ups[1]}, not the optimum's ${pc.upIn}`);
 } else console.log("6dof manual depower: SKIP (no coeffs6dof in the kite data)");
+
+// --- reel-in strategies: constant speed reels in at the optimum's mean reel-in
+//     speed (x scaleIn); the winch law's reel-out curve is the one the drum follows ---
+if (KITE_DATA && KITE_DATA.coeffs6dof) {
+  const sim = new K.KiteSim(KITE_DATA, { model: "6dof", windRef: 8, tetherLength: 250, elevationDeg: 50, speed: 15, depower: 2.6, headingUp: true });
+  sim.cmd.turbulence = 0; sim.cmd.winchMode = "auto"; sim.cmd.pump.autoSwitch = false;
+  sim.cmd.pump.inMode = "speed"; sim.cmd.pump.scaleIn = 1.1;
+  sim.startReelOut(); sim.setPhase("in");
+  for (let k = 0; k < 8 * 240 && !sim.crashed; k++) sim.step(1 / 240);
+  const law = sim.winchLaw(), want = -law.speedIn;
+  console.log(`6dof constant-speed reel-in: drum ${fmt(sim.vWinch, 2)} m/s, set ${fmt(want, 2)} m/s (optimum ${fmt(law.optIn ? law.optIn[0] : NaN, 2)} m/s x 1.1)`);
+  check(!sim.crashed && Math.abs(sim.vWinch - want) < 0.05, `6dof constant-speed reel-in: drum at ${sim.vWinch} m/s, set ${want} m/s`);
+  check(law.optIn && Math.abs(want - 1.1 * law.optIn[0]) < 1e-9, "6dof constant-speed reel-in: not the optimum's reel-in speed x scaleIn");
+  const T = 5000;
+  check(Math.abs(law.outTension(law.out(T)) - T) < 1e-6 || law.out(T) === KITE_DATA.winch.speed_max || law.out(T) === 0,
+    "winch law: the reel-out curve and its inverse disagree");
+} else console.log("6dof reel-in strategies: SKIP (no coeffs6dof in the kite data)");
 
 // --- tether-length limits (the kite's hardware): paid out to tether.length_max
 //     the tether runs off the drum and snaps there (a break at segment 0, the

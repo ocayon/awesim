@@ -393,6 +393,9 @@ window.addEventListener("keydown", (e) => {
     case "r": relaunch(); break;
     case "c": camMode = (camMode + 1) % CAM_MODES.length; orbit.enabled = CAM_MODES[camMode] === "orbit"; firstFrame = true; orbitInit = false; break;
     case "k": sim.cmd.rateScale = sim.cmd.rateScale === 1 ? 3 : 1; break;
+    case "v": pump.inMode = pump.inMode === "speed" ? "force" : "speed";
+      toast(`Reel-in at constant ${pump.inMode === "speed" ? "speed" : "force"} (V switches)`, 3); break;
+    case "f": plotOn = !plotOn; break;
     case "g": ghostOn = !ghostOn; toast(ghostOn ? "Ghost on: AWETrim's optimal cycle, restarted with each reel-out" : "Ghost off", 3); break;
     case "h": helpVisible = !helpVisible; document.getElementById("help").style.display = helpVisible ? "" : "none"; break;
   }
@@ -545,10 +548,10 @@ const menu = document.getElementById("menu");
 let menuWind = 8;
 const HELP = {
   easy: `<b>EASY</b> · automatic winch and depower<br>
-<b>←/→</b> or <b>A/D</b> steer &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less force (this phase)<br>
+<b>←/→</b> or <b>A/D</b> steer &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>V</b> reel-in at constant force / speed &nbsp; <b>F</b> winch plot<br>
 <b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
   hard: `<b>HARD</b> · automatic winch, manual depower<br>
-<b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less force (this phase)<br>
+<b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>V</b> reel-in at constant force / speed &nbsp; <b>F</b> winch plot<br>
 <b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
 };
 const MODE_TEXT = {
@@ -793,7 +796,68 @@ function frame(now) {
   camLight.position.copy(camera.position); camLight.target.position.copy(camLook); camLight.target.updateMatrixWorld();
   updateStreaks(paused ? 0 : elapsed);
   updateHud(o);
+  updateWinchPlot(o);
   renderer.render(scene, camera);
+}
+
+// ---------------- winch plot: tension over reel speed ----------------
+// The auto winch's laws (physics.js winchLaw) at the set wind: the reel-out
+// curve (solid, scaled by W/S) over the optimum's (dashed), the reel-in
+// setpoint (constant force: a level line; constant speed: an upright one), the
+// optimum's mean operating points (rings), and the drum's recent path with the
+// operating point now. F hides it, V switches the reel-in strategy.
+const plotEl = document.getElementById("winchplot");
+let plotOn = true;
+const PLOT_TRAIL_TIME = 20, PLOT_TRAIL_DT = 0.1;       // [s] path shown, [s] between its points
+const plotTrail = [];
+let plotTrailT = -Infinity;
+function updateWinchPlot(o) {
+  const show = plotOn && !inMenu && sim.cmd.winchMode === "auto";
+  plotEl.style.display = show ? "" : "none";
+  if (!show) return;
+  if (o.t < plotTrailT) plotTrail.length = 0;          // relaunched
+  if (o.t - plotTrailT >= PLOT_TRAIL_DT) { plotTrail.push([o.vWinch, o.Tground]); plotTrailT = o.t; }
+  while (plotTrail.length > PLOT_TRAIL_TIME / PLOT_TRAIL_DT) plotTrail.shift();
+  const law = sim.winchLaw(), Fmax = DATA.tether.force_max, vmax = DATA.winch.speed_max;
+  const W = 290, H = 190, L = 30, R = 8, T = 8, B = 20;
+  const vLo = DATA.winch.speed_min, vHi = WINCH_BAR_TOP, Thi = 1.25 * Fmax;
+  const X = (v) => (L + (W - L - R) * (Math.min(Math.max(v, vLo), vHi) - vLo) / (vHi - vLo)).toFixed(1);
+  const Y = (t) => (H - B - (H - B - T) * Math.min(Math.max(t, 0), Thi) / Thi).toFixed(1);
+  // the reel-out characteristic: hold F_min (reel in) below it, the curve up to
+  // the rating, hold the rating (reel out) above it
+  const Fmin = law.forceMin;
+  const pts = (f) => {
+    const a = [`${X(vLo)},${Y(Fmin)}`];
+    for (let i = 0; i <= 40; i++) { const t = Fmin + (Fmax - Fmin) * i / 40; a.push(`${X(f(t))},${Y(t)}`); }
+    a.push(`${X(vHi)},${Y(Fmax)}`);
+    return a.join(" ");
+  };
+  const out = o.phase === "out" && !o.launching, inn = o.phase === "in" && !o.launching;
+  const GREEN = "#5ccf7f", BLUE = "#5aa0ff";
+  let g = "";
+  for (const v of [-8, -4, 0, 4]) if (v >= vLo && v <= vHi)
+    g += `<line x1="${X(v)}" x2="${X(v)}" y1="${T}" y2="${H - B}" stroke="#2c4862"/><text x="${X(v)}" y="${H - 6}" text-anchor="middle">${v}</text>`;
+  for (let t = 0; t <= Thi; t += 4000)
+    g += `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" stroke="#2c4862"/><text x="${L - 4}" y="${+Y(t) + 3}" text-anchor="end">${t / 1000}</text>`;
+  g += `<line x1="${L}" x2="${W - R}" y1="${Y(Fmax)}" y2="${Y(Fmax)}" stroke="#ff8a5c" stroke-dasharray="4 3"/>` +
+       `<line x1="${X(vmax)}" x2="${X(vmax)}" y1="${T}" y2="${H - B}" stroke="#ff8a5c" stroke-dasharray="4 3"/>` +
+       `<text x="${W - R - 2}" y="${+Y(Fmax) - 3}" text-anchor="end" style="fill:#ff8a5c">rating</text>`;
+  if (sim.optimum) g += `<polyline points="${pts(law.outOpt)}" fill="none" stroke="${GREEN}" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.8"/>`;
+  g += `<polyline points="${pts(law.out)}" fill="none" stroke="${GREEN}" stroke-width="${out ? 2.6 : 1.4}"/>`;
+  g += law.inMode === "speed"
+    ? `<line x1="${X(-law.speedIn)}" x2="${X(-law.speedIn)}" y1="${T}" y2="${H - B}" stroke="${BLUE}" stroke-width="${inn ? 2.6 : 1.4}"/>`
+    : `<line x1="${X(vLo)}" x2="${X(0)}" y1="${Y(law.forceIn)}" y2="${Y(law.forceIn)}" stroke="${BLUE}" stroke-width="${inn ? 2.6 : 1.4}"/>`;
+  for (const [p, c] of [[law.optOut, GREEN], [law.optIn, BLUE]])
+    if (p) g += `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="4.5" fill="none" stroke="${c}" stroke-width="1.5"/>`;
+  if (plotTrail.length > 1) g += `<polyline points="${plotTrail.map(([v, t]) => `${X(v)},${Y(t)}`).join(" ")}" fill="none" stroke="#fff" stroke-width="1" opacity="0.45"/>`;
+  g += `<circle cx="${X(o.vWinch)}" cy="${Y(o.Tground)}" r="4" fill="#fff"/>`;
+  g += `<text x="${L + 2}" y="${T + 9}">kN</text><text x="${W - R}" y="${H - 6 - 10}" text-anchor="end">reel speed [m/s]</text>`;
+  const pump = sim.cmd.pump;
+  const inTxt = law.inMode === "speed" ? `constant speed ${law.speedIn.toFixed(1)} m/s` : `constant force ${(law.forceIn / 1000).toFixed(1)} kN`;
+  plotEl.innerHTML = `<b>Winch</b> <span class="dim">tension over reel speed · F hides</span><br><svg width="${W}" height="${H}">${g}</svg><br>` +
+    `<span style="color:${GREEN}">${out ? "▶ " : ""}reel-out curve ×${pump.scaleOut.toFixed(2)}</span> <span class="dim">(dashed: optimum; holds ${(Fmin / 1000).toFixed(1)}–${(Fmax / 1000).toFixed(1)} kN)</span><br>` +
+    `<span style="color:${BLUE}">${inn ? "▶ " : ""}reel-in: ${inTxt} ×${pump.scaleIn.toFixed(2)}</span> <span class="dim">(V: ${law.inMode === "speed" ? "force" : "speed"})</span><br>` +
+    `<span class="dim">W/S: more / less (this phase) · rings: the optimum</span>`;
 }
 
 // ---------------- HUD ----------------
@@ -924,7 +988,7 @@ tether       ${o.sag >= 0 ? "sag " + o.sag.toFixed(1) : "stretch " + (-o.sag).to
 steering     u_s ${o.us.toFixed(2)}   power tape ${o.up.toFixed(2)} m
 winch        ${(o.phase === "out"
       ? `reel-out curve x${pump.scaleOut.toFixed(2)} (W/S)`
-      : `reel-in curve x${pump.scaleIn.toFixed(2)} (W/S)`) + `   depower ${pump.upOut.toFixed(2)} / ${pump.upIn.toFixed(2)} m${easy ? "" : " (yours)"}` + (sim.optimum ? "" : " (no optimum table)")}
+      : `reel-in ${pump.inMode === "speed" ? "speed" : "force"} x${pump.scaleIn.toFixed(2)} (W/S, V)`) + `   depower ${pump.upOut.toFixed(2)} / ${pump.upIn.toFixed(2)} m${easy ? "" : " (yours)"}` + (sim.optimum ? "" : " (no optimum table)")}
 span         recommended ${pump.lengthIn.toFixed(0)}–${pump.lengthOut.toFixed(0)} m (the optimum's), tether ${sim.lengthMin().toFixed(0)}–${DATA.tether.length_max.toFixed(0)} m
 energy       ${(o.energy / 3600).toFixed(1)} Wh total (incl. open cycle)
 last cycle   ${last ? `${(last.power / 1000).toFixed(2)} kW · ${last.time.toFixed(0)} s · stroke ${last.stroke.toFixed(0)} m · reel-in ${(100 * last.reelInCost).toFixed(0)} %${last.valid ? "" : " · not counted"}` : "—"}

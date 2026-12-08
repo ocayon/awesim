@@ -57,6 +57,9 @@
   .dim { color: #8ea4b6; }
   #details { position: absolute; top: 10px; right: 10px; background: rgba(10,20,30,0.72); color: #e8f0f6; padding: 10px 12px;
              border-radius: 8px; font-size: 12px; line-height: 1.45; pointer-events: none; white-space: pre; }
+  #winchplot { position: absolute; bottom: 96px; right: 10px; background: rgba(10,20,30,0.72); color: #e8f0f6; padding: 8px 10px;
+               border-radius: 8px; font-size: 12px; line-height: 1.5; pointer-events: none; }
+  #winchplot svg text { fill: #a9bccb; font: 10px system-ui, sans-serif; }
   #toast { position: absolute; bottom: 86px; left: 50%; transform: translateX(-50%); background: rgba(10,20,30,0.85); color: #eef4f9;
            padding: 10px 16px; border-radius: 10px; font: 15px system-ui, sans-serif; opacity: 0; transition: opacity 0.4s; pointer-events: none; }
   #results { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(8,16,26,0.45);
@@ -73,7 +76,7 @@
 <div id="phase"></div>
 <div id="status"></div>
 <div id="menu" style="display:none"><div class="card">
-  <h1>AWESim <span class="dim" style="font-size:0.45em;font-weight:normal">v1.1.0</span></h1>
+  <h1>AWESim <span class="dim" style="font-size:0.45em;font-weight:normal">v1.2.0</span></h1>
   <p class="sub">Fly the TU Delft LEI-V3 kite: a rigid-body kite with forces and moments from AWETrim's aerostructural model, dynamic tether, deformed shapes.</p>
   <div class="modes">
     <button class="mode sel" data-run="300"><b>Chase the optimum</b><span>A 5-minute scored run. You start in flight beside AWETrim's optimal cycle (the ghost) and pump cycle after cycle; each cycle shows how close you got (% of optimum).</span></button>
@@ -90,10 +93,11 @@
   <div class="note">Steer with ←/→ or A/D. Fly figure-eights across the wind while reeling out, then climb toward the zenith and hold Space to reel in. Paid out to its full length, the tether snaps at the drum. Score: the net energy of complete pumping cycles (at least 50 m stroke, tether reeled back in). In Hard, three strikes (overload or drum overspeed) end the run; Easy only warns of overloads. Esc returns here.</div>
 </div></div>
 <div id="details" style="display:none"></div>
+<div id="winchplot" style="display:none"></div>
 <div id="toast"></div>
 <div id="results" style="display:none"></div>
 <div id="help">
-  <b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; hold <b>Space</b> reel in &nbsp; <b>W/S</b> more / less force<br>
+  <b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; hold <b>Space</b> reel in &nbsp; <b>W/S</b> more / less &nbsp; <b>V</b> reel-in force / speed &nbsp; <b>F</b> winch plot<br>
   <b>+/−</b> wind &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help
 </div>
 <script>
@@ -24475,8 +24479,10 @@ globalThis.KITE_DATA.rigid_body_variants = {"flown2019":{"mass":35.5848240738569
 // airflow lined up with h; when the lift cannot (low tension at the window
 // edge, falling back), sideslip builds up. Past a sideslip limit, too little
 // airspeed or a front collapse, the kite COLLAPSES: no lift, tumbling drag, no steering. It falls; no recovery.
-// (6-DOF: only a front collapse or no airspeed collapses it; it falls KCU first,
-// drag at the canopy, and re-inflates once the flow comes from the front again.)
+// (6-DOF: only a front collapse or no airspeed collapses the tethered kite; it falls
+// KCU first, drag at the canopy, and re-inflates once the flow comes from the front
+// again. The free kite after a break does not collapse: it stalls, dives and glides
+// on the tables and the flat-plate / drag blends past them.)
 //
 // Per step:
 //  * apparent wind v_a = v_w(z) - v_kite; ROM C_L, C_D at (alpha, u_p, u_s);
@@ -24508,11 +24514,12 @@ globalThis.KITE_DATA.rigid_body_variants = {"flown2019":{"mass":35.5848240738569
   const E_TETHER = 132e9;                 // [Pa] AWETrim's default
   const CD_TETHER = 1.1;                  // cross-flow drag coefficient
   const MU_GROUND = 0.5;                  // friction of the line on the grass (a guess)
-  // Ground station, automatic winch (generic controllers, no drivetrain model):
-  //  * reel-out: force-speed curve v = sqrt(T_ground / k): the kite pulls
-  //    harder, the drum pays out faster. T ~ v^2 is the shape of the
-  //    constant-wind optimum (reel-out at a third of the wind speed);
-  //  * reel-in: a PI controller holds the tension at F_in.
+  // Ground station, automatic winch (generic controllers, no drivetrain model).
+  // Reel-out: three force regions. Below the minimum force F_min the drum reels
+  // in to hold it (PI); above it, it follows the force-speed curve (the kite
+  // pulls harder, the drum pays out faster); at the rating it holds the rating
+  // and reels out as fast as that takes (PI, to the drive's top speed).
+  // Reel-in: constant force (a PI holds F_min x scaleIn) or constant speed.
   // Both stay within the winch's speed and acceleration envelope.
   const WINCH_FORCE_GAIN = 1000;          // [N/(m/s)] PI: 1 m/s per kN of error
   const WINCH_INTEGRAL_TIME = 1.5;        // [s] PI integral action
@@ -24539,7 +24546,12 @@ globalThis.KITE_DATA.rigid_body_variants = {"flown2019":{"mass":35.5848240738569
   const OVERSPEED_DEPOWER_LEAK = 4;       // [s] the integral relaxes once well below the limit
   const OVERLOAD_AS_SPEED = 1000;         // [N per m/s] tension above the rating counts as this much overspeed
   // Without an optimum table: a guessed T ~ v^2 curve and fixed setpoints.
-  const PUMP_DEFAULTS = { curveK: 6000 / 3.5 ** 2, forceIn: 2500, upOut: 1.95, upIn: 2.6,
+  // F_min (forceMin) is the optimum's lowest reel-in tension at the wind (its
+  // reel-in near the zenith; forceIn, its mean, includes the transition after
+  // the reel-out). Reel-in strategy (inMode): "force" holds F_min, "speed" reels
+  // in at speedIn (the optimum's mean reel-in speed); scaleIn scales either,
+  // scaleOut the reel-out curve's tension.
+  const PUMP_DEFAULTS = { curveK: 6000 / 3.5 ** 2, forceIn: 2500, forceMin: 900, speedIn: 4, inMode: "force", upOut: 1.95, upIn: 2.6,
     autoSwitch: true, lengthOut: 350, lengthIn: 200, scaleOut: 1, scaleIn: 1 };
 
   function buildOptimumLaws(data) {
@@ -24593,7 +24605,6 @@ const FRONT_COLLAPSE_CZ = 0.05;
 // in this range [rad], with airspeed (tethered: some tension) for REINFLATE_TIME
 const REINFLATE_ALPHA = [-2 * Math.PI / 180, 12 * Math.PI / 180];
 const REINFLATE_TIME = 1.0;            // [s]
-  const COLLAPSE_GRID_MARGIN = 10 * Math.PI / 180;   // [rad] 6dof: the free kite this far below the alpha grid: front collapse at once
   // Tether break (training): one segment's constraint is removed. The kite
   // flies on with the piece above the break (none for the weak link at the
   // KCU), the drum keeps the piece below. The free kite is the slack-tether
@@ -25129,7 +25140,7 @@ const REINFLATE_TIME = 1.0;            // [s]
         autoDepower: prev.autoDepower ?? true,          // auto winch: it sets the depower too (Easy), or the pilot does (Hard)
         pump: { ...PUMP_DEFAULTS, ...(prev.pump || {}) } };
       this.Tfilt = this.Tground;
-      this.vInt = 0;
+      this.vInt = 0; this.vIntHi = 0;
       this.upOver = 0;                                // auto depower: overspeed depower (integral)
       this.phase = "out";                             // pumping phase (auto winch)
       this.cycle = { phase: null, open: false, tStart: 0, eStart: 0, Lstart: 0, Lpeak: 0, eOut: 0, eIn: 0,
@@ -25205,11 +25216,32 @@ const REINFLATE_TIME = 1.0;            // [s]
       if (phase === this.phase) return;
       this.phase = phase;
       if (this.cmd.autoDepower) this.cmd.up = phase === "out" ? this.cmd.pump.upOut : this.cmd.pump.upIn;
-      this.vInt = this.vWinch;
+      this.vInt = this.vWinch; this.vIntHi = this.vWinch;
     }
     // the auto winch's first reel-out, after the launch (preparation, not a cycle)
     startReelOut() {
       this.phase = "in"; this.setPhase("out");
+    }
+
+    // The auto winch's laws at the set wind, for the controller and the plot:
+    // out(T) the reel-out curve's speed at ground tension T (scaled; 0 at the
+    // bottom, its speed at the rating above it), outTension(v) its inverse,
+    // outOpt(T) the optimum's (unscaled) curve; the minimum force and the rating
+    // (the reel-out's lower and upper force limits); the reel-in setpoint (inMode,
+    // force or speed); the optimum's mean operating points [v, T].
+    winchLaw() {
+      const d = this.data, pc = this.cmd.pump, opt = this.optimum, w = this.cmd.windRef, vmax = d.winch.speed_max;
+      const cap = d.tether.force_max, fit = opt && opt.fit ? opt.fit(w) : null, lin = fit && fit[0] > 0;
+      const curve = (scale) => lin ? (T) => clamp(fit[0] * Math.min(T, cap) / scale + fit[1], 0, vmax)
+                                   : (T) => Math.min(Math.sqrt(Math.max(Math.min(T, cap), 0) / (pc.curveK * scale)), vmax);
+      const inverse = (scale) => lin ? (v) => (v - fit[1]) / fit[0] * scale : (v) => pc.curveK * v * v * scale;
+      return {
+        out: curve(pc.scaleOut), outTension: inverse(pc.scaleOut), outOpt: curve(1),
+        forceMin: pc.forceMin, forceMax: cap, vDriveMax: V_DRIVE_MAX,
+        inMode: pc.inMode, forceIn: pc.forceMin * pc.scaleIn, speedIn: pc.speedIn * pc.scaleIn,
+        optOut: opt ? [opt.at("reel_out_speed", w), opt.at("reel_out_tension", w)] : null,
+        optIn: opt ? [opt.at("reel_in_speed", w), opt.at("reel_in_tension", w)] : null,
+      };
     }
 
     // Tether lengths [m] where reel-out starts and ends: the optimum's at the
@@ -25294,20 +25326,21 @@ const REINFLATE_TIME = 1.0;            // [s]
           pc.lengthIn = opt.at("length_min", cmd.windRef); pc.lengthOut = opt.at("length_max", cmd.windRef);
           pc.upOut = opt.at("reel_out_depower", cmd.windRef); pc.upIn = opt.at("reel_in_depower", cmd.windRef);
           pc.curveK = opt.curveK(cmd.windRef); pc.forceIn = opt.forceIn(cmd.windRef);
+          pc.speedIn = -opt.at("reel_in_speed", cmd.windRef);
+          pc.forceMin = this.data.optimum.reel_in_tension_min ? opt.at("reel_in_tension_min", cmd.windRef) : pc.forceIn;
         }
         if (this.phase === "out") {
-          // the curve (W/S scale its tension); the rating is the drive's torque limit below
-          const Tc = this.Tfilt / pc.scaleOut, fit = opt && opt.fit ? opt.fit(cmd.windRef) : null;
-          let vCurve;
-          if (fit && fit[0] > 0) {
-            vCurve = clamp(fit[0] * Tc + fit[1], 0, d.winch.speed_max);
-            this.forceActive = Math.min((vCurve - fit[1]) / fit[0] * pc.scaleOut, cap);
-          } else {
-            vCurve = Math.sqrt(Math.max(Tc, 0) / pc.curveK);
-            this.forceActive = Math.min(pc.curveK * vCurve * vCurve * pc.scaleOut, cap);
-          }
-          vSet = this.t < this.holdUntil ? this.vWinch : vCurve;
-          this.vInt = this.vWinch;
+          // the curve (W/S scale its tension) between the minimum force and the
+          // rating; min / max selectors with anti-windup make the switches bumpless
+          const law = this.winchLaw(), T = this.Tfilt, vMid = law.out(T);
+          const eLo = (T - law.forceMin) / WINCH_FORCE_GAIN;          // below F_min: reel in to hold it
+          this.vInt = clamp(this.vInt + eLo / WINCH_INTEGRAL_TIME * dt, d.winch.speed_min - eLo, vMid - eLo);
+          const vLo = this.vInt + eLo;
+          const eHi = (T - cap) / WINCH_FORCE_GAIN;                   // at the rating: reel out to hold it
+          this.vIntHi = clamp(this.vIntHi + eHi / WINCH_INTEGRAL_TIME * dt, vLo - eHi, V_DRIVE_MAX - eHi);
+          const vOut = this.vIntHi + eHi;
+          this.forceActive = vOut < vMid - 1e-6 ? law.forceMin : vOut > vMid + 1e-6 ? cap : Math.min(law.outTension(vMid), cap);
+          vSet = this.t < this.holdUntil ? this.vWinch : vOut;
           // in overspeed or overload the KCU depowers what the drive cannot take (PI);
           // with manual depower (Hard) that is the pilot's job
           if (cmd.autoDepower) {
@@ -25316,9 +25349,14 @@ const REINFLATE_TIME = 1.0;            // [s]
             else this.upOver *= 1 - dt / OVERSPEED_DEPOWER_LEAK;
             cmd.up = clamp(pc.upOut + OVERSPEED_DEPOWER_P * Math.max(over, 0) + this.upOver, pc.upOut, d.controls.depower_range[1]);
           }
+        } else if (pc.inMode === "speed") {
+          // constant reel-in speed (W/S scale it); the tension follows
+          if (cmd.autoDepower) cmd.up = pc.upIn;
+          vSet = -pc.speedIn * pc.scaleIn;
+          this.vInt = this.vWinch;                        // a bumpless switch to force control
         } else {
           if (cmd.autoDepower) cmd.up = pc.upIn;
-          this.forceActive = pc.forceIn * pc.scaleIn;
+          this.forceActive = pc.forceMin * pc.scaleIn;
           const err = (this.Tfilt - this.forceActive) / WINCH_FORCE_GAIN;
           // integrator clamped to the envelope (no wind-up)
           this.vInt = clamp(this.vInt + err / WINCH_INTEGRAL_TIME * dt, d.winch.speed_min - err, d.winch.speed_max - err);
@@ -25593,13 +25631,16 @@ const REINFLATE_TIME = 1.0;            // [s]
       this.checkTouchdown(info.va);
 
       // --- loss of flight: airspeed and the front collapse. Below the alpha
-      //     grid (or the canopy's lift lost) for COLLAPSE_CLAMP_TIME the kite
-      //     collapses; the free kite after a break also at once more than
-      //     COLLAPSE_GRID_MARGIN below it. Above the alpha grid (deep stall) and
+      //     grid (or the canopy's lift lost) for COLLAPSE_CLAMP_TIME the tethered
+      //     kite collapses. The free kite after a break does not: released, it
+      //     stalls (little airspeed, alpha through the top of the grid), dives
+      //     (below the grid, the canopy load reversed) and settles into a glide
+      //     on the tables, steerable; collapsing it there left it uncontrollable
+      //     for good (no re-inflation from the KCU-first fall). Above the alpha grid (deep stall) and
       //     past the beta grid (sideslip): warnings only, the loads continue as
       //     a flat plate / blend into drag (RigidKite.loads), nothing runs away.
       //     u_p, u_s, v_a outside the grids: clamped and flagged only.
-      const ax = co.axis, nb = ax.beta.length, na = ax.alpha.length, gm = COLLAPSE_GRID_MARGIN;
+      const ax = co.axis, nb = ax.beta.length, na = ax.alpha.length;
       this.slackTime = this.T > SLACK_TENSION ? 0 : this.slackTime + dt;
       this.lowAirspeedTime = info.va < VA_MIN ? (this.lowAirspeedTime || 0) + dt : 0;
       this.alphaLowTime = info.alpha < ax.alpha[0] ? (this.alphaLowTime || 0) + dt : 0;
@@ -25615,11 +25656,7 @@ const REINFLATE_TIME = 1.0;            // [s]
         ? (this.negLiftTime || 0) + dt : 0;
       const wa0 = (d.coeffs6dof.reference || {}).wing_alpha;
       const alphaWingNow = wa0 ? info.alpha - interpClamped(wa0.u_p, wa0.offset, this.up) : info.alpha;
-      if (!this.collapsed && !this.launching) {
-        // the immediate collapse COLLAPSE_GRID_MARGIN below the alpha grid
-        // only for the free kite after a break; tethered, a short dip is ridden out
-        const free = this.broken !== null;
-        const farAlphaLow = free && info.alpha < ax.alpha[0] - gm;
+      if (!this.collapsed && !this.launching && this.broken === null) {
         // sideslip past the beta grid and a deep (back) stall past the top of
         // the alpha grid are warnings only (out.sideslip, out.deepStall), free
         // kite included: past the grids the loads blend into drag (sideslip) or
@@ -25628,7 +25665,7 @@ const REINFLATE_TIME = 1.0;            // [s]
         // below the grid, or the canopy's lift lost) or with no airspeed.
         const reason =
           this.lowAirspeedTime > VA_MIN_TIME ? "no airspeed" :
-          this.alphaLowTime > COLLAPSE_CLAMP_TIME || farAlphaLow ? "front collapse (alpha too low)" :
+          this.alphaLowTime > COLLAPSE_CLAMP_TIME ? "front collapse (alpha too low)" :
           this.negLiftTime > COLLAPSE_CLAMP_TIME ? "front collapse (canopy load reversed)" : "";
         if (reason) { this.collapsed = true; this.collapseReason = reason; this.reinflateTime = 0; }
       } else if (this.collapsed && !this.crashed) {
@@ -26200,6 +26237,9 @@ window.addEventListener("keydown", (e) => {
     case "r": relaunch(); break;
     case "c": camMode = (camMode + 1) % CAM_MODES.length; orbit.enabled = CAM_MODES[camMode] === "orbit"; firstFrame = true; orbitInit = false; break;
     case "k": sim.cmd.rateScale = sim.cmd.rateScale === 1 ? 3 : 1; break;
+    case "v": pump.inMode = pump.inMode === "speed" ? "force" : "speed";
+      toast(`Reel-in at constant ${pump.inMode === "speed" ? "speed" : "force"} (V switches)`, 3); break;
+    case "f": plotOn = !plotOn; break;
     case "g": ghostOn = !ghostOn; toast(ghostOn ? "Ghost on: AWETrim's optimal cycle, restarted with each reel-out" : "Ghost off", 3); break;
     case "h": helpVisible = !helpVisible; document.getElementById("help").style.display = helpVisible ? "" : "none"; break;
   }
@@ -26352,10 +26392,10 @@ const menu = document.getElementById("menu");
 let menuWind = 8;
 const HELP = {
   easy: `<b>EASY</b> · automatic winch and depower<br>
-<b>←/→</b> or <b>A/D</b> steer &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less force (this phase)<br>
+<b>←/→</b> or <b>A/D</b> steer &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>V</b> reel-in at constant force / speed &nbsp; <b>F</b> winch plot<br>
 <b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
   hard: `<b>HARD</b> · automatic winch, manual depower<br>
-<b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less force (this phase)<br>
+<b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>V</b> reel-in at constant force / speed &nbsp; <b>F</b> winch plot<br>
 <b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
 };
 const MODE_TEXT = {
@@ -26600,7 +26640,68 @@ function frame(now) {
   camLight.position.copy(camera.position); camLight.target.position.copy(camLook); camLight.target.updateMatrixWorld();
   updateStreaks(paused ? 0 : elapsed);
   updateHud(o);
+  updateWinchPlot(o);
   renderer.render(scene, camera);
+}
+
+// ---------------- winch plot: tension over reel speed ----------------
+// The auto winch's laws (physics.js winchLaw) at the set wind: the reel-out
+// curve (solid, scaled by W/S) over the optimum's (dashed), the reel-in
+// setpoint (constant force: a level line; constant speed: an upright one), the
+// optimum's mean operating points (rings), and the drum's recent path with the
+// operating point now. F hides it, V switches the reel-in strategy.
+const plotEl = document.getElementById("winchplot");
+let plotOn = true;
+const PLOT_TRAIL_TIME = 20, PLOT_TRAIL_DT = 0.1;       // [s] path shown, [s] between its points
+const plotTrail = [];
+let plotTrailT = -Infinity;
+function updateWinchPlot(o) {
+  const show = plotOn && !inMenu && sim.cmd.winchMode === "auto";
+  plotEl.style.display = show ? "" : "none";
+  if (!show) return;
+  if (o.t < plotTrailT) plotTrail.length = 0;          // relaunched
+  if (o.t - plotTrailT >= PLOT_TRAIL_DT) { plotTrail.push([o.vWinch, o.Tground]); plotTrailT = o.t; }
+  while (plotTrail.length > PLOT_TRAIL_TIME / PLOT_TRAIL_DT) plotTrail.shift();
+  const law = sim.winchLaw(), Fmax = DATA.tether.force_max, vmax = DATA.winch.speed_max;
+  const W = 290, H = 190, L = 30, R = 8, T = 8, B = 20;
+  const vLo = DATA.winch.speed_min, vHi = WINCH_BAR_TOP, Thi = 1.25 * Fmax;
+  const X = (v) => (L + (W - L - R) * (Math.min(Math.max(v, vLo), vHi) - vLo) / (vHi - vLo)).toFixed(1);
+  const Y = (t) => (H - B - (H - B - T) * Math.min(Math.max(t, 0), Thi) / Thi).toFixed(1);
+  // the reel-out characteristic: hold F_min (reel in) below it, the curve up to
+  // the rating, hold the rating (reel out) above it
+  const Fmin = law.forceMin;
+  const pts = (f) => {
+    const a = [`${X(vLo)},${Y(Fmin)}`];
+    for (let i = 0; i <= 40; i++) { const t = Fmin + (Fmax - Fmin) * i / 40; a.push(`${X(f(t))},${Y(t)}`); }
+    a.push(`${X(vHi)},${Y(Fmax)}`);
+    return a.join(" ");
+  };
+  const out = o.phase === "out" && !o.launching, inn = o.phase === "in" && !o.launching;
+  const GREEN = "#5ccf7f", BLUE = "#5aa0ff";
+  let g = "";
+  for (const v of [-8, -4, 0, 4]) if (v >= vLo && v <= vHi)
+    g += `<line x1="${X(v)}" x2="${X(v)}" y1="${T}" y2="${H - B}" stroke="#2c4862"/><text x="${X(v)}" y="${H - 6}" text-anchor="middle">${v}</text>`;
+  for (let t = 0; t <= Thi; t += 4000)
+    g += `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" stroke="#2c4862"/><text x="${L - 4}" y="${+Y(t) + 3}" text-anchor="end">${t / 1000}</text>`;
+  g += `<line x1="${L}" x2="${W - R}" y1="${Y(Fmax)}" y2="${Y(Fmax)}" stroke="#ff8a5c" stroke-dasharray="4 3"/>` +
+       `<line x1="${X(vmax)}" x2="${X(vmax)}" y1="${T}" y2="${H - B}" stroke="#ff8a5c" stroke-dasharray="4 3"/>` +
+       `<text x="${W - R - 2}" y="${+Y(Fmax) - 3}" text-anchor="end" style="fill:#ff8a5c">rating</text>`;
+  if (sim.optimum) g += `<polyline points="${pts(law.outOpt)}" fill="none" stroke="${GREEN}" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.8"/>`;
+  g += `<polyline points="${pts(law.out)}" fill="none" stroke="${GREEN}" stroke-width="${out ? 2.6 : 1.4}"/>`;
+  g += law.inMode === "speed"
+    ? `<line x1="${X(-law.speedIn)}" x2="${X(-law.speedIn)}" y1="${T}" y2="${H - B}" stroke="${BLUE}" stroke-width="${inn ? 2.6 : 1.4}"/>`
+    : `<line x1="${X(vLo)}" x2="${X(0)}" y1="${Y(law.forceIn)}" y2="${Y(law.forceIn)}" stroke="${BLUE}" stroke-width="${inn ? 2.6 : 1.4}"/>`;
+  for (const [p, c] of [[law.optOut, GREEN], [law.optIn, BLUE]])
+    if (p) g += `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="4.5" fill="none" stroke="${c}" stroke-width="1.5"/>`;
+  if (plotTrail.length > 1) g += `<polyline points="${plotTrail.map(([v, t]) => `${X(v)},${Y(t)}`).join(" ")}" fill="none" stroke="#fff" stroke-width="1" opacity="0.45"/>`;
+  g += `<circle cx="${X(o.vWinch)}" cy="${Y(o.Tground)}" r="4" fill="#fff"/>`;
+  g += `<text x="${L + 2}" y="${T + 9}">kN</text><text x="${W - R}" y="${H - 6 - 10}" text-anchor="end">reel speed [m/s]</text>`;
+  const pump = sim.cmd.pump;
+  const inTxt = law.inMode === "speed" ? `constant speed ${law.speedIn.toFixed(1)} m/s` : `constant force ${(law.forceIn / 1000).toFixed(1)} kN`;
+  plotEl.innerHTML = `<b>Winch</b> <span class="dim">tension over reel speed · F hides</span><br><svg width="${W}" height="${H}">${g}</svg><br>` +
+    `<span style="color:${GREEN}">${out ? "▶ " : ""}reel-out curve ×${pump.scaleOut.toFixed(2)}</span> <span class="dim">(dashed: optimum; holds ${(Fmin / 1000).toFixed(1)}–${(Fmax / 1000).toFixed(1)} kN)</span><br>` +
+    `<span style="color:${BLUE}">${inn ? "▶ " : ""}reel-in: ${inTxt} ×${pump.scaleIn.toFixed(2)}</span> <span class="dim">(V: ${law.inMode === "speed" ? "force" : "speed"})</span><br>` +
+    `<span class="dim">W/S: more / less (this phase) · rings: the optimum</span>`;
 }
 
 // ---------------- HUD ----------------
@@ -26731,7 +26832,7 @@ tether       ${o.sag >= 0 ? "sag " + o.sag.toFixed(1) : "stretch " + (-o.sag).to
 steering     u_s ${o.us.toFixed(2)}   power tape ${o.up.toFixed(2)} m
 winch        ${(o.phase === "out"
       ? `reel-out curve x${pump.scaleOut.toFixed(2)} (W/S)`
-      : `reel-in curve x${pump.scaleIn.toFixed(2)} (W/S)`) + `   depower ${pump.upOut.toFixed(2)} / ${pump.upIn.toFixed(2)} m${easy ? "" : " (yours)"}` + (sim.optimum ? "" : " (no optimum table)")}
+      : `reel-in ${pump.inMode === "speed" ? "speed" : "force"} x${pump.scaleIn.toFixed(2)} (W/S, V)`) + `   depower ${pump.upOut.toFixed(2)} / ${pump.upIn.toFixed(2)} m${easy ? "" : " (yours)"}` + (sim.optimum ? "" : " (no optimum table)")}
 span         recommended ${pump.lengthIn.toFixed(0)}–${pump.lengthOut.toFixed(0)} m (the optimum's), tether ${sim.lengthMin().toFixed(0)}–${DATA.tether.length_max.toFixed(0)} m
 energy       ${(o.energy / 3600).toFixed(1)} Wh total (incl. open cycle)
 last cycle   ${last ? `${(last.power / 1000).toFixed(2)} kW · ${last.time.toFixed(0)} s · stroke ${last.stroke.toFixed(0)} m · reel-in ${(100 * last.reelInCost).toFixed(0)} %${last.valid ? "" : " · not counted"}` : "—"}

@@ -22,7 +22,9 @@ From a clone, `play.bat` serves `web/` locally and opens it (Python 3).
 - **Free flight**: launch from the ground and fly as long as you like, no score.
 
 **Modes**: the winch is automatic in both (the optimal cycle's force–speed line on the
-reel-out, its tension on the reel-in). Hold `Space` to reel in, release it to reel out.
+reel-out, its tension on the reel-in). Hold `Space` to reel in, release it to reel out. The winch plot (`F`) shows the reel-out
+curve (`W/S` scale it) against the optimum's and the reel-in setpoint: constant force
+or constant speed (`V`).
 *Easy*: the depower is automatic too; you steer. *Hard*: the depower is yours (`↑/↓`):
 power up for the reel-out, depower for the reel-in and in gusts. Chasing the optimum,
 the HUD shows the recommended tether span (the optimum's) and counts down to its ends.
@@ -35,8 +37,10 @@ Steer with `←/→` or `A/D`. `Tab` details, `C` camera, `Esc` menu, `H` help.
 the tether somewhere along its length (the kite carries the piece above the break).
 The ground station trips the drum and the depower is yours. Steer the free kite down clear of people; the run
 ends at touchdown with where, how fast and how quickly the drum was stopped. The free
-kite is the rigid body under its aerodynamics, gravity and KCU drag alone; it soon
-leaves the coefficient tables' grids, so its fall is qualitative. With `?model=rom`
+kite is the rigid body under its aerodynamics, gravity and KCU drag alone (and the
+piece of line it carries): released, it stalls, dives and settles into a steerable
+glide. It does not collapse, but it passes outside the coefficient tables' grids on
+the way, so its flight is qualitative. With `?model=rom`
 it is the ROM gliding without a tether, outside its identification (tension below its
 validity, turn-rate law from tethered flight): qualitative too.
 
