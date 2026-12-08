@@ -44,7 +44,7 @@ def main() -> None:
                  '} }\n</script>')
     sub(r'<script type="importmap">.*?</script>', importmap)
     sub(r'<script type="module" src="game.js"></script>', f'<script type="module">\n{inline_js(WEB / "game.js")}\n</script>')
-    html = html.replace("<head>", "<head>\n<!-- AWESim, single-file build (build_single.py). three.js r170: MIT licence, (c) three.js authors. -->", 1)
+    html = html.replace("<head>", "<head>\n<!-- AWESim, single-file build (build_single.py). AWESim: MIT licence, (c) 2026 Oriol Cayon, Delft University of Technology (LICENSE). three.js r170: MIT licence, (c) three.js authors. -->", 1)
 
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(html, encoding="utf-8")
