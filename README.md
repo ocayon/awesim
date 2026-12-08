@@ -1,6 +1,7 @@
 # AWESim
 
-A real-time, playable simulator of the TU Delft LEI-V3 pumping kite, built on
+A real-time, playable simulator of the TU Delft LEI-V3 pumping kite: a rigid-body
+kite with forces and moments identified by AWETrim from its aerostructural model, or
 AWETrim's reduced-order model (ROM).
 
 ## Play
@@ -31,22 +32,22 @@ the tether somewhere along its length (the kite carries the piece above the brea
 In *Easy* the ground station trips the drum and the depower becomes yours; in *Hard*
 you stop the drum (`X`) yourself. Steer the free kite down clear of people; the run
 ends at touchdown with where, how fast and how quickly the drum was stopped. The free
-kite is the same model gliding without a tether, outside the ROM's identification
-(tension below its validity, turn-rate law from tethered flight): qualitative. With
-`?model=6dof` the free kite is the rigid body under its aerodynamics, gravity and KCU
-drag alone; it soon leaves the coefficient tables' grids (clamped, then collapsed:
-tumbling drag and rate damping), so its fall is qualitative too.
+kite is the rigid body under its aerodynamics, gravity and KCU drag alone; it soon
+leaves the coefficient tables' grids, so its fall is qualitative. With `?model=rom`
+it is the ROM gliding without a tether, outside its identification (tension below its
+validity, turn-rate law from tethered flight): qualitative too.
 
 ## What is simulated
 
-- **Aerodynamics**: AWETrim's ROM of the LEI-V3 (lift and drag polynomials, depower
-  and steering laws, turn-rate law), within its identified validity range.
-- **Kite**: a point mass (wing + KCU) with the wing's attitude as a bridle pendulum
-  (KCU inertia included); stall and loss of tension end the flight.
-- **Kite, rigid body (in development, `?model=6dof`)**: wing, bridle and KCU as one
-  rigid body (6 DOF, quaternion attitude) with AWETrim's 6-DOF force and moment
-  tables (`kite_6dof_coeffs.json`, from the aerostructural sweep), the KCU's drag and
-  the tether attached at the bridle point. The ROM stays the default.
+- **Kite (default)**: wing, bridle and KCU as one rigid body (6 DOF, quaternion
+  attitude) with AWETrim's 6-DOF force and moment tables (`kite_6dof_coeffs.json`,
+  from the aerostructural sweep, stability derivatives in the style of Malz et al.
+  2019), the KCU's drag and the tether attached at the bridle point. `&rigid=kcu8`
+  flies the same tables with system.yaml's 8.4 kg KCU.
+- **Kite, reduced-order (`?model=rom`)**: AWETrim's ROM of the LEI-V3 (lift and drag
+  polynomials, depower and steering laws, turn-rate law) on a point mass (wing + KCU)
+  with the wing's attitude as a bridle pendulum (KCU inertia included); stall and loss
+  of tension end the flight.
 - **Tether**: a dynamic lumped-mass tether (XPBD), sagging and going slack, with
   friction where it lies on the grass; it can break (weak link or rupture).
 - **Ground station**: a speed-controlled drum, torque-limited at the 8.4 kN tether
@@ -76,7 +77,7 @@ tumbling drag and rate damping), so its fall is qualitative too.
 
    This inlines the data, the code and three.js (`vendor/`) into `dist/awesim.html`.
 
-Debug URL options: `?mode=easy|hard&run=0|300&wind=8&warm=SECONDS&cam=0..3&model=rom|6dof`;
+Debug URL options: `?mode=easy|hard&run=0|300&wind=8&warm=SECONDS&cam=0..3&model=rom|6dof&rigid=kcu8`;
 `&brk=SECONDS` breaks the tether during the warm-up (the weak link; `-SECONDS`: a rupture).
 
 ## Tests

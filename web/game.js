@@ -313,11 +313,13 @@ function updateKiteShape(up, us) {
 }
 
 // ---------------- simulation ----------------
-// kite model: ?model=6dof flies the rigid-body 6-DOF kite (needs KITE_DATA.coeffs6dof), else the ROM
+// kite model: the rigid-body 6-DOF kite by default (needs KITE_DATA.coeffs6dof);
+// ?model=rom flies AWETrim's reduced-order point-mass model instead
 const MODEL = (() => {
   const m = new URLSearchParams(location.search).get("model");
-  if (m === "6dof" && !DATA.coeffs6dof) { console.warn("?model=6dof: the kite data has no coeffs6dof, flying the ROM"); return "rom"; }
-  return m === "6dof" ? "6dof" : "rom";
+  if (m === "rom") return "rom";
+  if (!DATA.coeffs6dof) { console.warn("the kite data has no coeffs6dof: flying the ROM"); return "rom"; }
+  return "6dof";
 })();
 // &rigid=NAME: a mass variant of the 6-DOF kite, the same aerodynamic tables with the
 // rigid body of KITE_DATA.rigid_body_variants[NAME] (e.g. kcu8: system.yaml's 8.4 kg KCU)
@@ -336,7 +338,7 @@ let mode = "easy", inMenu = true;
 const CAM_MODES = ["pilot", "pilot wide", "chase", "orbit"];
 let firstFrame = true, orbitInit = false, zbCentre = [0, 0, 1];
 const orbitOffset = new THREE.Vector3(-20, -20, 6);
-// debug URL options: ?model=6dof (rigid-body kite) &warm=SECONDS (pre-simulate) &cam=0..3 &off=x,y,z (orbit offset) &fov=DEG &us=STEERING
+// debug URL options: ?model=rom (reduced-order kite; 6dof is the default) &warm=SECONDS (pre-simulate) &cam=0..3 &off=x,y,z (orbit offset) &fov=DEG &us=STEERING
 // &brk=SECONDS (tether break during the warm-up)
 const params = new URLSearchParams(location.search);
 if (params.has("cam")) { camMode = +params.get("cam"); orbit.enabled = CAM_MODES[camMode] === "orbit"; }
@@ -921,7 +923,7 @@ KCU speed    ×${sim.cmd.rateScale}`;
   else if (o.overload) msg = `<span class="bad">tether overload</span>`;
   else if (o.overspeed) msg = `<span class="bad">drum overspeed</span> — the drive yields above ${(DATA.tether.force_max / 1000).toFixed(1)} kN`;
   else if (o.saturated) msg = `<span class="warn">turn limited by lift</span>`;
-  else if (!o.alphaValid) msg = `<span class="warn">outside ROM validity</span>`;
+  else if (!o.alphaValid) msg = `<span class="warn">outside ${MODEL === "6dof" ? "the tables' range" : "ROM validity"}</span>`;
   status.innerHTML = msg;
 }
 
