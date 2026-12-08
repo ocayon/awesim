@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.2.1
+
+- **Faster reel-in at constant force.** When the reel-in starts, the drum now stops at
+  once and reels in as soon as the tension allows. Before, the force controller saw
+  the reel-out tension above its setpoint and kept paying out (about 1-2 m/s for ~3 s,
+  ~4 m of line) until the kite had depowered. What remains is the KCU's depower
+  (about 4 s at its tape speed; `K` speeds it up); constant-speed reel-in (`V`) turns
+  around at once but pulls against the still-powered kite.
+
 ## v1.2.0
 
 - **The free kite stays steerable after a tether break.** The collapse checks are for

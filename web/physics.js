@@ -759,6 +759,7 @@ const REINFLATE_TIME = 1.0;            // [s]
       this.phase = phase;
       if (this.cmd.autoDepower) this.cmd.up = phase === "out" ? this.cmd.pump.upOut : this.cmd.pump.upIn;
       this.vInt = this.vWinch; this.vIntHi = this.vWinch;
+      if (phase === "in") this.vInt = Math.min(this.vWinch, 0);   // reel-in starts from a stop, not from the reel-out speed
     }
     // the auto winch's first reel-out, after the launch (preparation, not a cycle)
     startReelOut() {
@@ -900,9 +901,13 @@ const REINFLATE_TIME = 1.0;            // [s]
           if (cmd.autoDepower) cmd.up = pc.upIn;
           this.forceActive = pc.forceMin * pc.scaleIn;
           const err = (this.Tfilt - this.forceActive) / WINCH_FORCE_GAIN;
-          // integrator clamped to the envelope (no wind-up)
-          this.vInt = clamp(this.vInt + err / WINCH_INTEGRAL_TIME * dt, d.winch.speed_min - err, d.winch.speed_max - err);
-          vSet = this.vInt + err;
+          // reel-in: brake and reel in only, never pay out. Above the set force
+          // (just after the switch, while the kite depowers) the drum stops at
+          // once instead of reeling out until the tension has fallen; the drive
+          // holds up to the rating, above it the drum yields. Integrator clamped
+          // to [speed_min, 0] (no wind-up).
+          this.vInt = clamp(this.vInt + err / WINCH_INTEGRAL_TIME * dt, d.winch.speed_min - err, -err);
+          vSet = Math.min(this.vInt + err, 0);
         }
       }
       // the drum: tracks the command within the drive's torque limit
