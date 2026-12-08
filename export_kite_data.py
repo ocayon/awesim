@@ -404,6 +404,7 @@ def main() -> None:
         "tether": {
             "diameter": float(tether["diameter"]),
             "density": float(tether["density"]),
+            "length_min": float(tether.get("length_min", 0.0)),   # the kite's hardware limits
             "length_max": float(tether["length"]),
             "force_max": float(tether["max_tether_force"]),
         },

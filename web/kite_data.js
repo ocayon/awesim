@@ -194,6 +194,7 @@ globalThis.KITE_DATA = {
  "tether": {
   "diameter": 0.008,
   "density": 724.0,
+  "length_min": 0.0,
   "length_max": 415.0,
   "force_max": 8400.0
  },

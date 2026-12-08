@@ -72,13 +72,13 @@
 <div id="phase"></div>
 <div id="status"></div>
 <div id="menu" style="display:none"><div class="card">
-  <h1>AWESim <span class="dim" style="font-size:0.45em;font-weight:normal">v1.0.0</span></h1>
+  <h1>AWESim <span class="dim" style="font-size:0.45em;font-weight:normal">v1.1.0</span></h1>
   <p class="sub">Fly the TU Delft LEI-V3 kite: a rigid-body kite with forces and moments from AWETrim's aerostructural model, dynamic tether, deformed shapes.</p>
   <div class="modes">
     <button class="mode sel" data-run="300"><b>Chase the optimum</b><span>A 5-minute scored run. You start in flight beside AWETrim's optimal cycle (the ghost) and pump cycle after cycle; each cycle shows how close you got (% of optimum).</span></button>
     <button class="mode" data-run="0"><b>Free flight</b><span>Launch from the ground and fly as long as you like: launching, figure-eights, pumping, parking at the zenith. No score; the wind can be changed in flight (<b>+/−</b>).</span></button>
   </div>
-  <div class="row">Winch <span class="runs"><button data-mode="easy" class="sel">Easy · automatic</button><button data-mode="hard">Hard · manual</button></span></div>
+  <div class="row">Mode <span class="runs"><button data-mode="easy" class="sel">Easy · auto depower</button><button data-mode="hard">Hard · you depower</button></span></div>
   <div id="mode-desc"></div>
   <div class="row">Wind at <span id="menu-href">6</span> m <button id="menu-wind-down">−</button><span id="menu-wind">8 m/s</span><button id="menu-wind-up">+</button>
     <span style="color:#8ea4b6;font-size:13px">from behind you</span></div>
@@ -86,14 +86,14 @@
   <div class="row">Optimum <span class="runs"><button data-ghost="1" class="sel">Show the ghost</button><button data-ghost="0">Hide it</button></span>
     <span style="color:#8ea4b6;font-size:13px">G in flight</span></div>
   <button id="menu-start">Start (Enter)</button>
-  <div class="note">Steer with ←/→ or A/D. Fly figure-eights across the wind while reeling out, then climb toward the zenith and reel in. Score: the net energy of complete pumping cycles (at least 50 m stroke, tether reeled back in). In Hard, three strikes (overload or drum overspeed) end the run; Easy only warns of overloads. Esc returns here.</div>
+  <div class="note">Steer with ←/→ or A/D. Fly figure-eights across the wind while reeling out, then climb toward the zenith and hold Space to reel in. Paid out to its full length, the tether snaps at the drum. Score: the net energy of complete pumping cycles (at least 50 m stroke, tether reeled back in). In Hard, three strikes (overload or drum overspeed) end the run; Easy only warns of overloads. Esc returns here.</div>
 </div></div>
 <div id="details" style="display:none"></div>
 <div id="toast"></div>
 <div id="results" style="display:none"></div>
 <div id="help">
-  <b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; <b>W/S</b> winch reel out / in &nbsp; <b>X</b> stop winch<br>
-  <b>+/−</b> wind &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>Space</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help
+  <b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; hold <b>Space</b> reel in &nbsp; <b>W/S</b> more / less force<br>
+  <b>+/−</b> wind &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help
 </div>
 <script src="kite_data.js"></script>
 <script src="physics.js"></script>

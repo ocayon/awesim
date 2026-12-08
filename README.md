@@ -21,16 +21,19 @@ From a clone, `play.bat` serves `web/` locally and opens it (Python 3).
   complete pumping cycles; each cycle shows its power as a % of the optimum.
 - **Free flight**: launch from the ground and fly as long as you like, no score.
 
-**Winch**: *Easy*: the winch and the depower follow the optimal cycle; you steer and
-switch reel-out / reel-in with `Space`. *Hard*: you set the winch speed (`W/S`) and
-the depower (`↑/↓`).
+**Modes**: the winch is automatic in both (the optimal cycle's force–speed line on the
+reel-out, its tension on the reel-in). Hold `Space` to reel in, release it to reel out.
+*Easy*: the depower is automatic too; you steer. *Hard*: the depower is yours (`↑/↓`):
+power up for the reel-out, depower for the reel-in and in gusts. Chasing the optimum,
+the HUD shows the recommended tether span (the optimum's) and counts down to its ends.
+The tether can be reeled in to nothing and out to its full length (415 m for the
+LEI-V3); paid out to the end, it runs off the drum and snaps there.
 
 Steer with `←/→` or `A/D`. `Tab` details, `C` camera, `Esc` menu, `H` help.
 
 **Tether break (training)**: `B` releases the weak link at the KCU, `Shift+B` ruptures
 the tether somewhere along its length (the kite carries the piece above the break).
-In *Easy* the ground station trips the drum and the depower becomes yours; in *Hard*
-you stop the drum (`X`) yourself. Steer the free kite down clear of people; the run
+The ground station trips the drum and the depower is yours. Steer the free kite down clear of people; the run
 ends at touchdown with where, how fast and how quickly the drum was stopped. The free
 kite is the rigid body under its aerodynamics, gravity and KCU drag alone; it soon
 leaves the coefficient tables' grids, so its fall is qualitative. With `?model=rom`

@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.1.0
+
+- **Hard mode: automatic winch, manual depower.** The winch is automatic in both
+  modes: it follows the optimum's force–speed line on the reel-out, holds its tension
+  on the reel-in, and trips the drum after a tether break. In *Hard* the depower is
+  yours (`↑/↓`): power up for the reel-out, depower for the reel-in and in gusts. The
+  phase pill prompts you toward the optimum's settings. The manual winch keys (`W/S`
+  speed, `X` stop) are gone; `W/S` scale the winch force in both modes, and `P`
+  pauses. Hard records from v1.0.0 were flown with the manual winch. The menu row
+  is now *Mode* (Easy · auto depower, Hard · you depower).
+- **Hold `Space` to reel in** (#12), release it to reel out; the phase no longer
+  switches by itself.
+- **Tether lengths are the kite's hardware limits**: from `tether.length_min` (0 by
+  default) to `tether.length_max` (415 m). Paid out to the end, the tether runs off the
+  drum and snaps there (a break at the ground station; the drum trips); a warning
+  comes 40 m before (#13, snapping instead of braking).
+- **Recommended tether span** (the optimum's reel-in and reel-out lengths): a band on
+  the HUD's tether bar with its numbers when chasing the optimum, with prompts to reel
+  in and out at its ends; none in free flight, where the bar shows the whole tether.
+- **Wind streaks** all through the wind window, carried by the local wind instead of
+  moving with the kite (#11).
+- **Struts as tubes** under the canopy (seen from the ground), tapering to the trailing
+  edge (#5).
+
 ## v1.0.0
 
 The first release.

@@ -78,7 +78,7 @@
   // so above the rating it pays out past the nominal top reel-out speed (a
   // conservative limit with a drive margin for gusts, system.yaml) up to this:
   const V_DRIVE_MAX = 8;                  // [m/s] the drive's top speed (its reel-in capability)
-  // Easy: in overspeed the KCU depowers (a PI controller on the drum speed,
+  // Auto depower (Easy): in overspeed the KCU depowers (a PI controller on the drum speed,
   // not physics; the optimum keeps within the envelope by its path and depower).
   const OVERSPEED_DEPOWER_P = 0.3;        // [m of power tape per m/s above the top reel-out speed]
   const OVERSPEED_DEPOWER_I = 0.4;        // [m per (m/s) s] integral action
@@ -114,7 +114,10 @@
   const BRIDLE_LENGTH = 10.35;            // [m] KCU to the wing's CG (system.yaml), the axis pendulum's length
   const ALPHA_PAST_STALL = 8 * Math.PI / 180;   // alpha cap past the ROM's stall angle
   const START_HOLD_TIME = 1.5;            // [s] in-flight start: reel speed held while the tether settles
-  const TETHER_MIN = 20;                  // [m] the drum stops reeling in here
+  // The tether-length limits are the kite's hardware (kite data tether.length_min,
+  // default 0, and tether.length_max, the length on the drum). Reeled in to the
+  // minimum, the drum stops; paid out to the maximum, the tether runs off the drum
+  // and snaps there (a break at the ground station).
   const LAUNCH_TETHER = 100;              // [m] tether out at launch
 const LAUNCH_TOW_TENSION = 500;         // [N] 6dof launch: the drum reels in to hold the lines at least this loaded
 const LAUNCH_TOW_GAIN = 0.05;           // [m/s per N] ... reel-in speed per newton short of it (on top of LAUNCH_PULL_SPEED)
@@ -669,17 +672,18 @@ const REINFLATE_TIME = 1.0;            // [s]
       const prev = this.cmd || {};
       this.cmd = { us: 0, up: this.up, vWinch: 0, windRef: opts.windRef ?? prev.windRef ?? 8, rateScale: prev.rateScale ?? 1,
         winchMode: prev.winchMode ?? "speed",           // "speed": vWinch set (manual); "auto": pumping phases
+        autoDepower: prev.autoDepower ?? true,          // auto winch: it sets the depower too (Easy), or the pilot does (Hard)
         pump: { ...PUMP_DEFAULTS, ...(prev.pump || {}) } };
       this.Tfilt = this.Tground;
       this.vInt = 0;
-      this.upOver = 0;                                // Easy: overspeed depower (integral)
+      this.upOver = 0;                                // auto depower: overspeed depower (integral)
       this.phase = "out";                             // pumping phase (auto winch)
       this.cycle = { phase: null, open: false, tStart: 0, eStart: 0, Lstart: 0, Lpeak: 0, eOut: 0, eIn: 0,
         last: null, count: 0, closed: 0, energyValid: 0, validTime: 0, bestPower: 0 };
       this.gust = 0;
       // tether break: the cut segment, per-segment rest lengths from then on,
       // the drum trip, the touchdown
-      this.broken = null; this.lens = null; this.tBreak = 0; this.tripped = false;
+      this.broken = null; this.lens = null; this.tBreak = 0; this.tripped = false; this.breakCause = null;
       this.winchStopTime = null; this.landing = null;
       if (this.rb) this.reset6dof(pos, vKite);
       this.out = {};
@@ -724,26 +728,29 @@ const REINFLATE_TIME = 1.0;            // [s]
     // Break the tether at segment `seg` (0: at the drum, N_SEG - 1: the weak
     // link at the KCU). The rest lengths freeze; from then on the drum reels
     // only the piece below the break, and this.L is that piece's length.
-    breakTether(seg = N_SEG - 1) {
+    breakTether(seg = N_SEG - 1, cause = "break") {
       if (this.broken !== null || this.crashed) return;
+      this.breakCause = cause;                       // "break" (training), "max length" (ran off the drum)
       const j = clamp(Math.round(seg), 0, N_SEG - 1), l0 = this.L / N_SEG;
       this.lens = new Float64Array(N_SEG).fill(l0);
       this.broken = j; this.tBreak = this.t;
       this.L = j * l0;
-      this.Lfloor = Math.min(TETHER_MIN, this.L);   // a short drum piece may already be under the drum's stop
+      this.Lfloor = Math.min(this.lengthMin(), this.L);   // a short drum piece may already be under the drum's stop
     }
+    // the kite's shortest tether [m]: the drum stops reeling in there
+    lengthMin() { return this.data.tether.length_min ?? 0; }
     // rest length of segment j
     segLength(j) {
       if (this.broken === null) return this.L / N_SEG;
       return j < this.broken ? this.L / this.broken : this.lens[j];
     }
 
-    // Pumping (auto winch): switch phase and (de)power the kite.
+    // Pumping (auto winch): switch phase and, with auto depower, (de)power the kite.
     setPhase(phase) {
       this.upOver = 0;
       if (phase === this.phase) return;
       this.phase = phase;
-      this.cmd.up = phase === "out" ? this.cmd.pump.upOut : this.cmd.pump.upIn;
+      if (this.cmd.autoDepower) this.cmd.up = phase === "out" ? this.cmd.pump.upOut : this.cmd.pump.upIn;
       this.vInt = this.vWinch;
     }
     // the auto winch's first reel-out, after the launch (preparation, not a cycle)
@@ -847,13 +854,16 @@ const REINFLATE_TIME = 1.0;            // [s]
           }
           vSet = this.t < this.holdUntil ? this.vWinch : vCurve;
           this.vInt = this.vWinch;
-          // in overspeed or overload the KCU depowers what the drive cannot take (PI)
-          const over = Math.max(this.vWinch - d.winch.speed_max, (this.Tfilt - cap) / OVERLOAD_AS_SPEED);
-          if (over > -0.3) this.upOver = clamp(this.upOver + OVERSPEED_DEPOWER_I * over * dt, 0, 1);
-          else this.upOver *= 1 - dt / OVERSPEED_DEPOWER_LEAK;
-          cmd.up = clamp(pc.upOut + OVERSPEED_DEPOWER_P * Math.max(over, 0) + this.upOver, pc.upOut, d.controls.depower_range[1]);
+          // in overspeed or overload the KCU depowers what the drive cannot take (PI);
+          // with manual depower (Hard) that is the pilot's job
+          if (cmd.autoDepower) {
+            const over = Math.max(this.vWinch - d.winch.speed_max, (this.Tfilt - cap) / OVERLOAD_AS_SPEED);
+            if (over > -0.3) this.upOver = clamp(this.upOver + OVERSPEED_DEPOWER_I * over * dt, 0, 1);
+            else this.upOver *= 1 - dt / OVERSPEED_DEPOWER_LEAK;
+            cmd.up = clamp(pc.upOut + OVERSPEED_DEPOWER_P * Math.max(over, 0) + this.upOver, pc.upOut, d.controls.depower_range[1]);
+          }
         } else {
-          cmd.up = pc.upIn;
+          if (cmd.autoDepower) cmd.up = pc.upIn;
           this.forceActive = pc.forceIn * pc.scaleIn;
           const err = (this.Tfilt - this.forceActive) / WINCH_FORCE_GAIN;
           // integrator clamped to the envelope (no wind-up)
@@ -1001,7 +1011,7 @@ const REINFLATE_TIME = 1.0;            // [s]
         vTau: norm(perp(this.v[N_SEG], erN)), vr: dot(this.v[N_SEG], erN),
         va: vaN, vw: vw[0], T: this.T, Tground: this.Tground, power, energy: this.energy,
         alphaDeg: aDeg, CL, CD, rollDeg: psi * 180 / Math.PI, turnRate: w,
-        Lmin: TETHER_MIN, Lmax: d.tether.length_max,
+        Lmin: this.lengthMin(), Lmax: d.tether.length_max,
         winchMode: cmd.winchMode, forceSet: this.forceActive, overspeed: this.vWinch > d.winch.speed_max + 0.05,
         phase: cmd.winchMode === "auto" ? this.phase : null, cycle: this.cycle,
         us: this.us, up: this.up, vWinch: this.vWinch, taut: this.T > SLACK_TENSION, launching: this.launching,
@@ -1017,12 +1027,14 @@ const REINFLATE_TIME = 1.0;            // [s]
 
     // ---------- bookkeeping shared by both kite models ----------
     // The drum reels the tether (after a break only the piece below it; none
-    // if cut at the drum) and stops at the tether-length limits; after a break,
+    // if cut at the drum) and stops at the shortest tether; paid out to the
+    // longest, the tether runs off the drum and snaps there. After a break,
     // when the drum came to a stop.
     reelTether(dt) {
       const d = this.data;
-      const Lmin = this.broken === null ? TETHER_MIN : this.Lfloor;
+      const Lmin = this.broken === null ? this.lengthMin() : this.Lfloor;
       if (this.broken !== 0) this.L = clamp(this.L + this.vWinch * dt, Lmin, d.tether.length_max);
+      if (this.broken === null && !this.launching && this.L >= d.tether.length_max && this.vWinch > 0) this.breakTether(0, "max length");
       // the drum stops at the tether-length limits
       if ((this.L >= d.tether.length_max && this.vWinch > 0) || (this.L <= Lmin && this.vWinch < 0)) { this.vWinch = 0; this.vInt = 0; }
       if (this.broken !== null && this.winchStopTime === null && Math.abs(this.vWinch) < 0.05) this.winchStopTime = this.t - this.tBreak;
@@ -1042,7 +1054,7 @@ const REINFLATE_TIME = 1.0;            // [s]
     }
     // the tether-break fields of out
     breakOut() {
-      return { broken: this.broken, tripped: this.tripped, sinceBreak: this.broken === null ? null : this.t - this.tBreak,
+      return { broken: this.broken, breakCause: this.breakCause, tripped: this.tripped, sinceBreak: this.broken === null ? null : this.t - this.tBreak,
         winchStopTime: this.winchStopTime, landing: this.landing };
     }
 
@@ -1202,7 +1214,7 @@ const REINFLATE_TIME = 1.0;            // [s]
         alphaDeg: aDeg, CL: Lm / qS, CD: Dm / qS,
         rollDeg: Math.asin(clamp(dot(ey, erN), -1, 1)) * 180 / Math.PI,   // span axis out of the tangent plane
         turnRate: -dot(rb.bodyToWorld(rb.omega), et),       // yaw rate about the wing's up axis (+: right turn, as the ROM's w)
-        Lmin: TETHER_MIN, Lmax: d.tether.length_max,
+        Lmin: this.lengthMin(), Lmax: d.tether.length_max,
         winchMode: cmd.winchMode, forceSet: this.forceActive, overspeed: this.vWinch > d.winch.speed_max + 0.05,
         phase: cmd.winchMode === "auto" ? this.phase : null, cycle: this.cycle,
         us: this.us, up: this.up, vWinch: this.vWinch, taut: this.T > SLACK_TENSION, launching: this.launching,

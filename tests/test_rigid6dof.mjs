@@ -187,4 +187,63 @@ if (KITE_DATA && KITE_DATA.coeffs6dof) {
   }
 } else console.log("6dof tether break: SKIP (no coeffs6dof in the kite data)");
 
+// --- Hard: the auto winch with manual depower. The winch switches phase and
+//     reels, but never touches the depower command: the pilot's setting stays
+//     through the phase switches (Easy's auto depower sets it at each switch) ---
+if (KITE_DATA && KITE_DATA.coeffs6dof) {
+  const fly = (autoDepower) => {
+    const sim = new K.KiteSim(KITE_DATA, { model: "6dof", windRef: 8, tetherLength: 200, elevationDeg: 30, speed: 20, depower: 1.5, headingUp: true });
+    sim.cmd.turbulence = 0; sim.cmd.winchMode = "auto"; sim.cmd.autoDepower = autoDepower; sim.cmd.up = 1.7;
+    sim.startReelOut();
+    const ups = [sim.cmd.up];
+    let finite = true, vMax = -Infinity;
+    for (let k = 0; k < 20 * 240 && !sim.crashed; k++) {
+      if (k === 10 * 240) { sim.setPhase("in"); ups.push(sim.cmd.up); }
+      sim.step(1 / 240);
+      if (![sim.out.T, sim.out.vWinch, sim.out.height].every(Number.isFinite)) { finite = false; break; }
+      if (k < 10 * 240) vMax = Math.max(vMax, sim.out.vWinch);
+    }
+    ups.push(sim.cmd.up);
+    return { sim, ups, finite, vMax };
+  };
+  const hard = fly(false), easy = fly(true), pc = easy.sim.cmd.pump;
+  console.log(`6dof manual depower: cmd.up ${hard.ups.map((u) => fmt(u, 2)).join(" -> ")} (auto: ${easy.ups.map((u) => fmt(u, 2)).join(" -> ")}), reel-out up to ${fmt(hard.vMax, 1)} m/s, phase ${hard.sim.phase}`);
+  check(hard.finite && easy.finite, "6dof manual depower: not finite");
+  check(hard.ups.every((u) => u === 1.7), `6dof manual depower: the auto winch changed the depower command (${hard.ups})`);
+  check(hard.vMax > 0.5, `6dof manual depower: the auto winch did not reel out (${hard.vMax} m/s)`);
+  check(hard.sim.phase === "in", "6dof manual depower: the phase switch did not take");
+  check(Math.abs(easy.ups[1] - pc.upIn) < 1e-12, `6dof auto depower: reel-in depower ${easy.ups[1]}, not the optimum's ${pc.upIn}`);
+} else console.log("6dof manual depower: SKIP (no coeffs6dof in the kite data)");
+
+// --- tether-length limits (the kite's hardware): paid out to tether.length_max
+//     the tether runs off the drum and snaps there (a break at segment 0, the
+//     drum trips); reeled in, the drum stops at tether.length_min (0 by default)
+//     and stays finite on the way ---
+if (KITE_DATA && KITE_DATA.coeffs6dof) {
+  const Lmax = KITE_DATA.tether.length_max, Lmin = KITE_DATA.tether.length_min ?? 0;
+  const out = new K.KiteSim(KITE_DATA, { model: "6dof", windRef: 10, tetherLength: Lmax - 15, elevationDeg: 30, speed: 20, depower: 1.5, headingUp: true });
+  // a set reel-out speed (heading up, the force curve would stop the drum at the zenith);
+  // the auto winch only to trip the drum after the snap
+  out.cmd.turbulence = 0; out.cmd.winchMode = "speed"; out.cmd.vWinch = 2;
+  let Lpeak = 0;
+  for (let k = 0; k < 40 * 240 && !out.crashed && out.broken === null; k++) { out.step(1 / 240); Lpeak = Math.max(Lpeak, out.L); }
+  out.cmd.winchMode = "auto";
+  for (let k = 0; k < 2 * 240 && !out.crashed; k++) out.step(1 / 240);
+  console.log(`6dof max length: broken ${out.broken} (${out.out.breakCause}) at ${fmt(Lpeak, 1)} m, tripped ${out.tripped}, drum ${fmt(out.vWinch, 2)} m/s`);
+  check(out.broken === 0 && out.out.breakCause === "max length", `6dof max length: no snap at the drum (broken ${out.broken}, cause ${out.out.breakCause})`);
+  check(Lpeak <= Lmax + 1e-9, `6dof max length: the tether went past ${Lmax} m (${Lpeak} m)`);
+  check(out.tripped && Math.abs(out.vWinch) < 0.05, "6dof max length: the drum did not trip");
+
+  const inn = new K.KiteSim(KITE_DATA, { model: "6dof", windRef: 8, tetherLength: 60, elevationDeg: 60, speed: 10, depower: 2.6, headingUp: true });
+  inn.cmd.turbulence = 0; inn.cmd.winchMode = "auto"; inn.cmd.pump.autoSwitch = false; inn.startReelOut(); inn.setPhase("in");
+  let Lmin2 = Infinity, finite = true;
+  for (let k = 0; k < 60 * 240 && !inn.crashed; k++) {
+    inn.step(1 / 240); Lmin2 = Math.min(Lmin2, inn.L);
+    if (![inn.L, inn.out.T, inn.out.height, ...inn.nodes.flat()].every(Number.isFinite)) { finite = false; break; }
+  }
+  console.log(`6dof min length: shortest ${fmt(Lmin2, 2)} m, crashed ${inn.crashed}, finite ${finite}`);
+  check(finite, "6dof min length: not finite");
+  check(Lmin2 >= Lmin - 1e-9, `6dof min length: the tether went below ${Lmin} m (${Lmin2} m)`);
+} else console.log("6dof tether limits: SKIP (no coeffs6dof in the kite data)");
+
 report(failures);
