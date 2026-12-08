@@ -410,7 +410,9 @@ const REINFLATE_TIME = 1.0;            // [s]
       plane: a,
       axis: { alpha: [-25 * D2R, 24.6 * D2R], beta: [-0.4, 0.4] },   // the main table's range; beta: the blend
       validity: {},
-      stallAlpha: 3.6 * D2R,                                       // MainWing.alphaMax (the C_L table is flat above ~3 deg)
+      // MainWing.alphaMax: the main table's C_L peaks there (1.75) and MegAWES holds the
+      // tables flat above it: the end of its data, not a modelled stall (no stall flag)
+      stallAlpha: null, alphaMaxData: 3.6 * D2R,
       evaluate(alpha, beta, up, us, va, ph = 0, qh = 0, rh = 0, surf = [0, 0, 0]) {
         const cb = Math.cos(beta), u = va * cb * Math.cos(alpha), v = va * Math.sin(beta);
         const uu = Math.max(Math.abs(u), 1e-6);
@@ -1499,9 +1501,10 @@ const REINFLATE_TIME = 1.0;            // [s]
         sideslip: this.betaOutTime > 0,                   // past the beta grid (tethered: warning only)
         deepStall: this.alphaHighTime > 0,                // past the top of the alpha grid (warning only)
         reinflated: this.reinflated || 0,                 // collapses recovered so far
-        alphaValid: info.alpha >= aBox[0] && info.alpha <= aBox[1],
+        alphaValid: info.alpha >= aBox[0] && info.alpha <= aBox[1] && !(co.alphaMaxData && alphaWing > co.alphaMaxData),
+        pastData: !!(co.alphaMaxData && alphaWing > co.alphaMaxData),   // past the aircraft's aero data (tables held flat)
         alphaWingDeg: alphaWing * 180 / Math.PI,
-        stalled: alphaWing > (co.stallAlpha ?? d.rom.params.angle_of_attack_stall),
+        stalled: co.stallAlpha !== null && alphaWing > (co.stallAlpha ?? d.rom.params.angle_of_attack_stall),
         overload: this.T > d.tether.force_max,
         va_vec: vaVec, Fbridle: mul(add(FaW, [0, 0, -mWingNodes * G]), -1), er: et, heading: unit(perp(ex, et)),
         model: this.model, q: rb.q.slice(), omega: rb.omega.slice(), surf: this.surf ? this.surf.slice() : null,

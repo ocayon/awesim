@@ -14,6 +14,9 @@
     the whole attitude assist (Easy: alpha setpoints, loop bandwidths, turn rate,
     45 deg bank limit, surface allocation by a range search on the aircraft's model).
   - Known limits: MegAWES flies circles but crashes in fast reversals (every 5-8 s).
+  - MegAWES shows no stall: its tables hold C_L flat at the peak above 3.6 deg
+    (MainWing.alphaMax), the end of its data, not a modelled stall. Past it the HUD says
+    the angle of attack is past the aircraft's data (it said STALL before).
 - The V3 autopilot (v1.3.0) and the power plot (v1.2.3) are merged from main; the
   autopilot is for the V3 only.
 - Tests and tools point at `web/kites/v3.js`.

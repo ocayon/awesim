@@ -1279,7 +1279,8 @@ KCU speed    ×${sim.cmd.rateScale}`;
   else if (o.overload) msg = `<span class="bad">tether overload</span>`;
   else if (o.overspeed) msg = `<span class="bad">drum overspeed</span> — the drive yields above ${(DATA.tether.force_max / 1000).toFixed(1)} kN`;
   else if (o.saturated) msg = `<span class="warn">turn limited by lift</span>`;
-  else if (!o.alphaValid) msg = `<span class="warn">outside ${MODEL === "6dof" ? "the tables' range" : "ROM validity"}</span>`;
+  else if (o.pastData) msg = `<span class="warn">α ${o.alphaWingDeg.toFixed(1)}° past the ${PLANE_TEXT.short}'s data</span> — C<sub>L</sub> held at its peak above ${(sim.coeffs6.alphaMaxData * 180 / Math.PI).toFixed(1)}°`;
+  else if (!o.alphaValid) msg = `<span class="warn">outside ${MODEL === "rom" ? "ROM validity" : "the tables' range"}</span>`;
   status.innerHTML = msg;
 }
 
