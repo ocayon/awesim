@@ -21,7 +21,7 @@ export function kiteDataPath() {
   return path.resolve(argValue("--data", process.env.AWESIM_KITE_DATA || path.join(ROOT, "web", "kite_data.js")));
 }
 
-// { KitePhysics, KITE_DATA } from a fresh vm context. seed: a deterministic
+// { KitePhysics, KITE_DATA, KiteAutopilot } from a fresh vm context. seed: a deterministic
 // Math.random, else the engine's (the physics draws no random numbers now).
 export function loadPhysics({ data = kiteDataPath(), seed = null } = {}) {
   const ctx = { console };
@@ -30,7 +30,8 @@ export function loadPhysics({ data = kiteDataPath(), seed = null } = {}) {
     vm.runInContext(`(function(){let s=${seed >>> 0};Math.random=function(){s=(Math.imul(s,1103515245)+12345)>>>0;return s/4294967296;};})();`, ctx);
   if (data) vm.runInContext(fs.readFileSync(data, "utf8"), ctx, { filename: data });
   vm.runInContext(fs.readFileSync(path.join(ROOT, "web", "physics.js"), "utf8"), ctx, { filename: "physics.js" });
-  return { KitePhysics: ctx.KitePhysics, KITE_DATA: ctx.KITE_DATA };
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "web", "autopilot.js"), "utf8"), ctx, { filename: "autopilot.js" });
+  return { KitePhysics: ctx.KitePhysics, KITE_DATA: ctx.KITE_DATA, KiteAutopilot: ctx.KiteAutopilot };
 }
 
 // A small coefficient file (format "awe-kite-6dof-coeffs" v1) with constant

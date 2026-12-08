@@ -1,5 +1,51 @@
 # Changelog
 
+## v1.3.0
+
+- **Autopilot** (menu: *Autopilot · watch*, `?mode=auto`): the V3 flies AWETrim's
+  optimal cycle at the wind (the ghost) by itself, from the start of its reel-out;
+  holding `←/→` takes over the steering. New file `web/autopilot.js`.
+  - **Ported from awes-dynamics** (`src/awes_dynamics/v3_path_following.py`, flown there
+    on a Lissajous figure-eight): the closest path point tracked along the path, the
+    cross-track angle and course error on the tether sphere, the frozen path-error
+    dynamics x = [y_e, chi_e, du] with a steering lag of 0.3 s, LQR state feedback
+    (`fly_lissajous.py` runs gamma = inf) with its budgets (cross-track 1.5 deg,
+    course 1 deg, steering offset 0.5, authority 0.4), scheduled on v_t/l, and the
+    curvature feedforward kappa v_t / l clipped at 0.8 of the steering range.
+  - **From AWETrim**: the turn-rate law (the ROM's, with its gravity terms) turns the
+    commanded course rate into the steering input; the reference path, tension and
+    depower are the optimum's.
+  - **AWESim's choices (estimated or invented, not from either source):**
+    - the plant input is the course rate, so the gains are kite-independent;
+      awes-dynamics' budgets in steering units are converted with its own g_k v_a at
+      the nominal speed (0.062 x 16.4 = 1.0 rad/s per unit);
+    - the Riccati equation is solved in the page (matrix sign function), checked
+      against scipy (`tests/test_autopilot.mjs`);
+    - the closest point is searched 3 points back to 6 ahead of the last one (0.25 s
+      grid), so it does not jump to the other branch where a figure-eight crosses;
+    - the pumping phase follows the tracked path point, at least 5 s per phase (the
+      point jitters about the switches);
+    - reel-out: Easy's force-speed line and depower. The dynamic kite does not fly the
+      loops in the optimum's time, so where the optimum's last loop ends it flies one
+      figure-eight more, and one loop earlier it skips one, whenever that ends the
+      reel-out more than half a loop's reel-out nearer the optimum's reel-out length
+      (the loop period from the path's azimuth crossings, the same place one loop back
+      matched by position and direction);
+    - reel-in: the drum holds the optimum's tension at the tracked point (never below
+      its minimum reel-in force) and the KCU its depower. Constant speed (the
+      optimum's mean) let the line go nearly slack over the top, and at constant force
+      the depowered kite could park at the zenith.
+  - **Known limits:** where the reel-in ends is not regulated. On the final descent
+    the kite pulls less than the optimum's minimum force, so the drum reels in to hold
+    it and the next reel-out starts 5-20 % short of the optimum's reel-in length.
+    Headless, 500 s per wind (5, 8, 10, 12 m/s), ROM and 6-DOF: no crash, cross-track
+    RMS 0.2-1.0 deg, 90-98 % of the optimum's power, cycles repeating.
+- Reel-in at constant force: the force setpoint can be set from outside
+  (`pump.forceReelIn`, the autopilot's); otherwise the minimum force as before.
+- Test `tests/test_autopilot.mjs` (CI): LQR gains against scipy, and the optimal cycle
+  at 8 m/s on the 6-DOF kite for 150 s (no crash, cross-track RMS < 1 deg, a cycle
+  closed, power above 80 % of the optimum).
+
 ## v1.2.3
 
 - **Power plot**, bottom right (`E` hides it): the drum's power now over the time since

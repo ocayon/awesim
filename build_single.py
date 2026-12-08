@@ -36,6 +36,7 @@ def main() -> None:
 
     sub(r'<script src="kite_data.js"></script>', f"<script>\n{inline_js(WEB / 'kite_data.js')}\n</script>")
     sub(r'<script src="physics.js"></script>', f"<script>\n{inline_js(WEB / 'physics.js')}\n</script>")
+    sub(r'<script src="autopilot.js"></script>', f"<script>\n{inline_js(WEB / 'autopilot.js')}\n</script>")
     importmap = ('<script type="importmap">\n{ "imports": {\n'
                  f'    "three": "{data_url(THREE / "three.module.js")}",\n'
                  f'    "three/addons/controls/OrbitControls.js": "{data_url(THREE / "OrbitControls.js")}"\n'

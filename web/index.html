@@ -78,13 +78,13 @@
 <div id="phase"></div>
 <div id="status"></div>
 <div id="menu" style="display:none"><div class="card">
-  <h1>AWESim <span class="dim" style="font-size:0.45em;font-weight:normal">v1.2.3</span></h1>
+  <h1>AWESim <span class="dim" style="font-size:0.45em;font-weight:normal">v1.3.0</span></h1>
   <p class="sub">Fly the TU Delft LEI-V3 kite: a rigid-body kite with forces and moments from AWETrim's aerostructural model, dynamic tether, deformed shapes.</p>
   <div class="modes">
     <button class="mode sel" data-run="300"><b>Chase the optimum</b><span>A 5-minute scored run. You start in flight beside AWETrim's optimal cycle (the ghost) and pump cycle after cycle; each cycle shows how close you got (% of optimum).</span></button>
     <button class="mode" data-run="0"><b>Free flight</b><span>Launch from the ground and fly as long as you like: launching, figure-eights, pumping, parking at the zenith. No score; the wind can be changed in flight (<b>+/−</b>).</span></button>
   </div>
-  <div class="row">Mode <span class="runs"><button data-mode="easy" class="sel">Easy · auto depower</button><button data-mode="hard">Hard · you depower</button></span></div>
+  <div class="row">Mode <span class="runs"><button data-mode="easy" class="sel">Easy · auto depower</button><button data-mode="hard">Hard · you depower</button><button data-mode="auto">Autopilot · watch</button></span></div>
   <div id="mode-desc"></div>
   <div class="row">Wind at <span id="menu-href">6</span> m <button id="menu-wind-down">−</button><span id="menu-wind">8 m/s</span><button id="menu-wind-up">+</button>
     <span style="color:#8ea4b6;font-size:13px">from behind you</span></div>
@@ -105,6 +105,7 @@
 </div>
 <script src="kite_data.js"></script>
 <script src="physics.js"></script>
+<script src="autopilot.js"></script>
 <script type="importmap">
 { "imports": {
     "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",

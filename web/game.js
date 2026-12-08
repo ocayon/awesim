@@ -470,7 +470,7 @@ function updateRun(o, dtSim) {
   if (run.over || inMenu || !o.cycle) return;
   checkSnap(o);
   const Tmax = DATA.tether.force_max, scored = runLength > 0;
-  if (scored && mode === "easy" && o.T > OVERLOAD_TRIP * Tmax) {
+  if (scored && mode !== "hard" && o.T > OVERLOAD_TRIP * Tmax) {
     if (!run.inOverload) { run.inOverload = true; toast(`<span class="warn">Overload</span> — tension above ${(OVERLOAD_TRIP * Tmax / 1000).toFixed(1)} kN: fly higher or less crosswind (a strike in Hard)`, 3); }
   } else if (scored && mode === "hard" && o.T > OVERLOAD_TRIP * Tmax) {
     run.overT += dtSim;
@@ -555,7 +555,10 @@ const HELP = {
 <b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>V</b> reel-in at constant force / speed &nbsp; <b>F</b> winch plot &nbsp; <b>E</b> power plot<br>
 <b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
 };
+HELP.auto = `<b>AUTOPILOT</b> · it flies AWETrim's optimal cycle (the ghost) by itself: path following after awes-dynamics, the optimum's reel-in tension and depower<br>
+<b>←/→</b> take over the steering while held &nbsp; <b>F</b> winch plot &nbsp; <b>E</b> power plot &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost &nbsp; <b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu`;
 const MODE_TEXT = {
+  auto: "<b>Autopilot</b>: the kite flies AWETrim's optimal cycle at the wind (the ghost's path) by itself: gain-scheduled LQR path following on the tether sphere with curvature feedforward (awes-dynamics' V3 path-following controller), the course rate turned into steering through AWETrim's turn-rate law. Reel-out: Easy's winch and depower, one figure-eight more or less to end near the optimum's reel-out length. Reel-in: the drum holds the optimum's tension along the path, the KCU its depower. Starts in flight. <b>←/→</b> take over while held.",
   easy: "<b>Easy</b>: the winch and the depower follow AWETrim's optimal cycle at the wind (reel-out on its force–speed line, reel-in at its tension). You steer, hold <b>Space</b> to reel in and release it to reel out.",
   hard: "<b>Hard</b>: the winch is automatic as in Easy (hold <b>Space</b> to reel in), the depower is yours (<b>↑/↓</b>): power up for the reel-out, depower for the reel-in, and depower when the drum nears its top speed. Overloads and overspeeds are strikes.",
 };
@@ -637,7 +640,7 @@ function drawWindProfile(wind) {
 // Scored runs start in flight where the ghost (the optimal cycle) starts its
 // reel-out, so both fly from the same point; free flight starts on the ground.
 function startOpts(wind) {
-  if (runLength === 0) return { windRef: wind, launch: true };
+  if (runLength === 0 && mode !== "auto") return { windRef: wind, launch: true };   // (the autopilot starts in flight)
   if (!GHOSTS.length) return { windRef: wind };
   const g = GHOSTS[ghostWindIndex(wind)], p = g.xyz.slice(0, 3), q = g.xyz.slice(3, 6);
   // the drum at the optimum's mean reel-out speed (its cycle starts with the drum nearly stopped)
@@ -649,11 +652,15 @@ function startSim(wind) {
   sim.cmd.vWinch = 0;
   sim.reset(startOpts(wind));
   ghostPhase = null;
+  // the autopilot flies the ghost's cycle at this wind
+  autopilot = mode === "auto" && GHOSTS.length ? new globalThis.KiteAutopilot.V3Autopilot(sim, GHOSTS[ghostWindIndex(wind)]) : null;
 }
+let autopilot = null, apOverride = false;
 function startGame(m, wind, fromMenu) {
   mode = m;
   sim.cmd.winchMode = "auto";
-  sim.cmd.autoDepower = m === "easy";
+  sim.cmd.autoDepower = m !== "hard";
+  delete sim.cmd.pump.forceReelIn;                   // (the autopilot's reel-in force, if it flew last)
   sim.cmd.pump.autoSwitch = false;                   // the phase is the player's: Space held = reel-in
   startSim(wind);
   trailCount = 0; paused = false; inMenu = false;
@@ -697,6 +704,8 @@ function readInputs() {
   const c = DATA.controls;
   const left = keys.has("arrowleft") || keys.has("a"), right = keys.has("arrowright") || keys.has("d");
   // +u_s turns the kite left as seen by the pilot
+  apOverride = left || right;
+  if (autopilot && !apOverride) return;              // the autopilot steers and sets the phase
   sim.cmd.us = (left ? c.steering_range[1] : 0) + (right ? c.steering_range[0] : 0);
   if (holdSteer !== null && !left && !right) sim.cmd.us = holdSteer;
   // the pumping phase: reel-in while Space is held
@@ -704,7 +713,7 @@ function readInputs() {
     const want = keys.has(" ") ? "in" : "out";
     if (sim.phase !== want) sim.setPhase(want);
   }
-  if (mode === "easy" && !sim.tripped) return;       // the auto winch sets the depower (until it trips)
+  if (mode !== "hard" && !sim.tripped) return;       // the auto winch sets the depower (until it trips)
   if (keys.has("arrowup")) sim.cmd.up = c.depower_range[0];
   else if (keys.has("arrowdown")) sim.cmd.up = c.depower_range[1];
   else sim.cmd.up = sim.up;
@@ -724,7 +733,7 @@ function frame(now) {
   let stepped = 0;
   if (!paused && !inMenu && !run.over) {
     acc += elapsed;
-    while (acc >= DT) { sim.step(DT); acc -= DT; stepped += DT; }
+    while (acc >= DT) { if (autopilot && !apOverride) autopilot.update(); sim.step(DT); acc -= DT; stepped += DT; }
   }
   updateRun(sim.out, stepped);
   const o = sim.out;
@@ -972,7 +981,7 @@ const DEPOWER_TOL = 0.1;                               // [m] Hard: depower this
 const PHASE_TEXT = { out: "REEL-OUT <small>· fly figure-eights, powered</small>",
                      in: "REEL-IN <small>· climb to the zenith, depowered</small>" };
 function updatePhase(o) {
-  const easy = mode === "easy", chase = runLength > 0;
+  const easy = mode !== "hard", chase = runLength > 0;
   const ph = o.launching ? null : o.phase;
   if (inMenu || run.over || !ph || o.broken !== null) { phaseEl.style.display = "none"; return; }
   phaseEl.style.display = "";
@@ -1021,7 +1030,7 @@ function tetherLine(o) {
 }
 function updateHud(o) {
   updatePhase(o);
-  const c = DATA.controls, easy = mode === "easy", cy = o.cycle, pump = sim.cmd.pump;
+  const c = DATA.controls, easy = mode !== "hard", cy = o.cycle, pump = sim.cmd.pump;
   const phase = o.broken !== null ? "TETHER BROKEN" : o.launching ? "LAUNCH" : o.phase === "out" ? "REEL-OUT" : "REEL-IN";
   const clock = runLength > 0 ? `⏱ ${fmtTime(runLength - o.t)}` : "free flight";
   const cycAvg = cy.open ? (o.energy - cy.eStart) / Math.max(o.t - cy.tStart, 1e-6) : null;
