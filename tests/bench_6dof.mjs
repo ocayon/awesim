@@ -3,7 +3,7 @@
 // tether with the rigid body on 10 substeps x 2 iterations, bookkeeping).
 // Target < 1 ms per step; the real-time budget is 1/240 s = 4.17 ms.
 //
-//   node tests/bench_6dof.mjs [--data web/kite_data.js] [--seconds 60]
+//   node tests/bench_6dof.mjs [--data web/kites/v3.js] [--seconds 60]
 import { loadPhysics, kiteDataPath, argValue } from "./lib.mjs";
 
 const TARGET_MS = 1.0, BUDGET_MS = 1000 / 240;

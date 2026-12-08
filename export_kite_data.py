@@ -1,4 +1,4 @@
-"""Export the LEI-V3 kite model from AWETrim into web/kite_data.js.
+"""Export the LEI-V3 kite model from AWETrim into web/kites/v3.js.
 
 The game reads everything it knows about the kite from that one file: the
 ROM (lift/drag polynomials, bridle pitch, turn-rate law), masses, KCU drag
@@ -15,9 +15,9 @@ system.yaml (speed and acceleration limits); no ground-station drivetrain.
 The rigid-body 6-DOF model reads AWETrim's coefficient file
 (data/LEI-V3-KITE/kite_6dof_coeffs.json, built from the aerostructural sweep
 only) as KITE_DATA.coeffs6dof (export_coeffs_6dof). To refresh only that block
-of an existing kite_data.js (no h5py / AWETrim imports needed):
+of an existing kites/v3.js (no h5py / AWETrim imports needed):
 
-    python export_kite_data.py --coeffs6dof-only [--coeffs6dof FILE] [--out web/kite_data.js]
+    python export_kite_data.py --coeffs6dof-only [--coeffs6dof FILE] [--out web/kites/v3.js]
 """
 
 from __future__ import annotations
@@ -313,7 +313,7 @@ def rigid_variants(specs) -> dict:
 
 
 def write_variants(out: Path, variants: dict) -> None:
-    """Swap (or add) the rigid_body_variants line of an existing kite_data.js."""
+    """Swap (or add) the rigid_body_variants line of an existing kites/v3.js."""
     lines = [ln for ln in out.read_text(encoding="utf-8").splitlines(keepends=True)
              if not ln.startswith(VARIANTS_PREFIX)]
     if variants:
@@ -322,7 +322,7 @@ def write_variants(out: Path, variants: dict) -> None:
 
 
 def replace_coeffs_6dof(out: Path, coeffs6dof: dict) -> None:
-    """Swap (or add) the coeffs6dof line of an existing kite_data.js."""
+    """Swap (or add) the coeffs6dof line of an existing kites/v3.js."""
     lines = [ln for ln in out.read_text(encoding="utf-8").splitlines(keepends=True)
              if not ln.startswith(COEFFS_6DOF_PREFIX) and not ln.startswith(VARIANTS_PREFIX)]
     out.write_text("".join(lines) + coeffs_6dof_line(coeffs6dof), encoding="utf-8")
@@ -331,7 +331,7 @@ def replace_coeffs_6dof(out: Path, coeffs6dof: dict) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--awetrim", type=Path, default=DEFAULT_AWETRIM)
-    ap.add_argument("--out", type=Path, default=HERE / "web" / "kite_data.js")
+    ap.add_argument("--out", type=Path, default=HERE / "web" / "kites" / "v3.js")
     ap.add_argument("--coeffs6dof", type=Path, default=None,
                     help=f"6-DOF coefficient file (default: <awetrim>/{COEFFS_6DOF.as_posix()})")
     ap.add_argument("--coeffs6dof-only", action="store_true",

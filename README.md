@@ -26,7 +26,7 @@ reel-out, its tension on the reel-in). Hold `Space` to reel in, release it to re
 curve (`W/S` scale it) against the optimum's and the reel-in setpoint: constant force
 or constant speed (`V`).
 *Easy*: the depower is automatic too; you steer. *Hard*: the depower is yours (`↑/↓`):
-power up for the reel-out, depower for the reel-in and in gusts. Chasing the optimum,
+power up for the reel-out, depower for the reel-in. Chasing the optimum,
 the HUD shows the recommended tether span (the optimum's) and counts down to its ends.
 The tether can be reeled in to nothing and out to its full length (415 m for the
 LEI-V3); paid out to the end, it runs off the drum and snaps there.
@@ -73,7 +73,7 @@ validity, turn-rate law from tethered flight): qualitative too.
 
        python export_kite_data.py --awetrim ../AWETrim
 
-   This writes `web/kite_data.js` (ROM, limits, shapes, wind profile, optimum table
+   This writes `web/kites/v3.js` (ROM, limits, shapes, wind profile, optimum table
    and ghost paths from `results/LEI-V3-KITE/optimization/power_curve_awesim`), and,
    if AWETrim has it, the 6-DOF coefficient file `data/LEI-V3-KITE/kite_6dof_coeffs.json`
    as `KITE_DATA.coeffs6dof`. `--rigid-variant NAME=FILE` adds another coefficient
@@ -94,7 +94,7 @@ Debug URL options: `?mode=easy|hard&run=0|300&wind=8&warm=SECONDS&cam=0..3&model
 
 ## Tests
 
-Headless, plain Node.js (LTS, no npm packages): the scripts load `web/kite_data.js` and
+Headless, plain Node.js (LTS, no npm packages): the scripts load `web/kites/v3.js` and
 `web/physics.js` into a `vm` context, as the browser runs them.
 
     node tests/test_rigid6dof.mjs      # frames, quaternions, XPBD rigid-body link, pendulum, tether break
@@ -102,7 +102,7 @@ Headless, plain Node.js (LTS, no npm packages): the scripts load `web/kite_data.
     node tests/run_shared_cases.mjs    # shared cases with awes-dynamics (tests/shared_cases/)
     node tests/bench_6dof.mjs          # time per 240 Hz step (target < 1 ms, budget 4.17 ms)
 
-`--data FILE` (or `AWESIM_KITE_DATA`) points them at another `kite_data.js`. Without
+`--data FILE` (or `AWESIM_KITE_DATA`) points them at another kite data file. Without
 `KITE_DATA.coeffs6dof` the 6-DOF checks are skipped. GitHub Actions runs them on every
 push (`.github/workflows/tests.yml`).
 

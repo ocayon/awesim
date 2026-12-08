@@ -350,6 +350,121 @@ const REINFLATE_TIME = 1.0;            // [s]
     };
   }
 
+  // ---------- Ampyx AP2 rigid wing (experimental, model "ap2") ----------
+  // Malz et al. 2019 polynomial aerodynamics (AP2_DATA, kites/ap2.js) behind the
+  // coefficient tables' interface: evaluate(alpha, beta, up, us, va, ph, qh, rh,
+  // surf), surf = [aileron, elevator, rudder] in rad (u_p, u_s ignored). The
+  // tether attaches at the CoM (the paper's model): no bridle, no KCU. The
+  // "axes" only bound the deep-stall and sideslip blends of RigidKite.loads.
+  const AP2_KEYS = { "0": -1, beta: -2, p: 0, q: 1, r: 2, da: 3, de: 4, dr: 5 };
+  function makeCoeffsAP2(a) {
+    const poly = (c, x) => (c[0] * x + c[1]) * x + c[2];
+    const tabs = COEFF_NAMES.map((n) => Object.entries(a.coefficients[n] || {}).map(([k, c]) => [AP2_KEYS[k], c]));
+    const coeff = (alpha, beta, x) => tabs.map((t) => t.reduce((s, [k, c]) => s + poly(c, alpha) * (k === -1 ? 1 : k === -2 ? beta : x[k]), 0));
+    return {
+      data: {
+        reference: { S_ref: a.S, b_ref: a.b, c_ref: a.c, moment_reference_point: [0, 0, 0] },
+        rigid_body: { mass: a.mass, inertia_cg: a.inertia, center_of_mass: [0, 0, 0] },
+      },
+      plane: a,
+      axis: { alpha: [-0.2, 0.35], beta: [-0.35, 0.35] },   // [rad]: past these the blends of RigidKite.loads
+      validity: {},
+      stallAlpha: 0.3,                                     // [rad] HUD "stalled" (CZ(alpha) flattens towards 0.44 rad)
+      evaluate(alpha, beta, up, us, va, ph = 0, qh = 0, rh = 0, surf = [0, 0, 0]) {
+        const C = coeff(alpha, beta, [ph, qh, rh, surf[0], surf[1], surf[2]]);
+        return { CF: C.slice(0, 3), CM: C.slice(3, 6), C, clamped: false, staticMask: 0, rateMask: 0 };
+      },
+    };
+  }
+
+  // ---------- MegAWES DE2019 (experimental, model "megawes") ----------
+  // The aerodynamic model of MegAWES V3 (simL0_multiPath.slx, "aerodynamic
+  // forces", TU Delft, Apache-2.0), ported as is, on MEGAWES_DATA
+  // (kites/megawes.js, export_megawes_data.py). Three components about the CoM,
+  // each on the dynamic pressure of the body-x airspeed u (q = rho u^2 / 2):
+  //  * main wing: C_L, C_D, C_m tables at alpha; F = (-D cos a + L sin a, 0,
+  //    -L cos a); roll moment from the ailerons only, C_roll = act / act_max x
+  //    maxCRoll (no roll damping); M_y = C_m q S c - L (c/4 + x_cog);
+  //  * horizontal stabilizer (all moving): alpha_el = alpha0 + alpha +
+  //    atan(l_el q / u) + delta_e, its lift through the arm l_el = arm + c_el/4 + x_cog;
+  //  * vertical stabilizer (all moving, x2): alpha_vs = beta - atan(l_vs r / u) +
+  //    delta_r, F_y = -L cos(beta), M_z = L l_vs.
+  // alpha = atan2(w, u), beta = atan2(v, u) (MegAWES's); tables clamped at their
+  // ends. Surfaces: aileron normalised (+-1), elevator and rudder in rad.
+  // Returned as coefficients on 0.5 rho v_a^2 S (b, c for the moments).
+  function makeCoeffsMegAWES(a) {
+    const tab = (t) => ({ ...t, n: t.cL.length });
+    const T = { main: tab(a.tables.main), el: tab(a.tables.elevator), vs: tab(a.tables.rudder) };
+    const D2R = Math.PI / 180;
+    function look(t, deg, key) {
+      const x = clamp((deg - t.alpha0) / t.step, 0, t.n - 1), i = Math.min(Math.floor(x), t.n - 2), f = x - i;
+      return t[key][i] * (1 - f) + t[key][i + 1] * f;
+    }
+    const xc = a.cog[0], mw = a.mainWing, el = a.elevator, vs = a.rudder;
+    const lEl = el.momentArm + 0.25 * el.chord + xc, lVs = vs.momentArm + 0.25 * vs.chord + xc;
+    return {
+      data: {
+        reference: { S_ref: a.S, b_ref: a.b, c_ref: a.c, moment_reference_point: [0, 0, 0] },
+        rigid_body: { mass: a.mass, inertia_cg: a.inertia, center_of_mass: [0, 0, 0] },
+      },
+      plane: a,
+      axis: { alpha: [-25 * D2R, 24.6 * D2R], beta: [-0.4, 0.4] },   // the main table's range; beta: the blend
+      validity: {},
+      stallAlpha: 3.6 * D2R,                                       // MainWing.alphaMax (the C_L table is flat above ~3 deg)
+      evaluate(alpha, beta, up, us, va, ph = 0, qh = 0, rh = 0, surf = [0, 0, 0]) {
+        const cb = Math.cos(beta), u = va * cb * Math.cos(alpha), v = va * Math.sin(beta);
+        const uu = Math.max(Math.abs(u), 1e-6);
+        const p = 2 * va * ph / a.b, q = 2 * va * qh / a.c, r = 2 * va * rh / a.b;
+        const bm = Math.atan2(v, u), ca = Math.cos(alpha), sa = Math.sin(alpha), cbm = Math.cos(bm);
+        const u2 = u * u;                                           // q = 0.5 rho u^2: rho cancels in the coefficients
+        // main wing
+        const am = (mw.alpha0 + alpha) / D2R;
+        const L = look(T.main, am, "cL") * u2 * a.S, Dm = look(T.main, am, "cD") * u2 * a.S;
+        let Fx = -Dm * ca + L * sa, Fy = 0, Fz = -L * ca;
+        const act = clamp(surf[0], -1, 1);
+        let Mx = act * mw.maxCRoll * u2 * a.S * a.b;
+        let My = look(T.main, am, "cM") * u2 * a.S * a.c - L * (0.25 * a.c + xc), Mz = 0;
+        // horizontal stabilizer (pitch damping through the arm)
+        const ae = (el.alpha0 + alpha + Math.atan2(lEl * q, uu) + surf[1]) / D2R;
+        const Le = look(T.el, ae, "cL") * u2 * el.areaSurface, De = look(T.el, ae, "cD") * u2 * el.areaSurface;
+        Fx += -De * ca * cbm + Le * sa * cbm; Fz += -Le * ca; My += -Le * lEl;
+        // vertical stabilizer (yaw damping through the arm)
+        const av = (vs.alpha0 - Math.atan2(lVs * r, uu) + bm + surf[2]) / D2R;
+        const Lv = 2 * look(T.vs, av, "cL") * u2 * vs.areaSurface, Dv = 2 * look(T.vs, av, "cD") * u2 * vs.areaSurface;
+        Fx += -Dv * ca * cbm; Fy += -Lv * cbm; Mz += Lv * lVs;
+        const n = Math.max(va * va, 1e-9) * a.S;
+        const CF = [Fx / n, Fy / n, Fz / n], CM = [Mx / (n * a.b), My / (n * a.c), Mz / (n * a.b)];
+        return { CF, CM, C: [...CF, ...CM], clamped: false, staticMask: 0, rateMask: 0 };
+      },
+    };
+  }
+
+  // the rigid-wing aircraft's evaluator, by its data's aero model
+  function makePlaneCoeffs(a) {
+    if (a.aero === "megawes") return makeCoeffsMegAWES(a);
+    if (!a.aero || a.aero === "malz2019") return makeCoeffsAP2(a);
+    throw new Error(`unknown aircraft aero model '${a.aero}'`);
+  }
+  // elevator [rad] that zeroes the pitching moment at alpha (no rates, other
+  // surfaces neutral): bisection within its limits
+  function trimElevator(co, alpha, lim) {
+    const cm = (de) => co.evaluate(alpha, 0, 0, 0, 30, 0, 0, 0, [0, de, 0]).CM[1];
+    let lo = -lim, hi = lim, flo = cm(lo);
+    if (flo * cm(hi) > 0) return Math.abs(flo) < Math.abs(cm(hi)) ? lo : hi;
+    for (let k = 0; k < 40; k++) { const mid = 0.5 * (lo + hi), f = cm(mid); if (f * flo > 0) { lo = mid; flo = f; } else hi = mid; }
+    return 0.5 * (lo + hi);
+  }
+  // Attitude assist (after awes-dynamics controller.py CircleController, without
+  // its guidance): hold the course, pitch to alpha_set against the inflow, roll
+  // the lift vector by mu about the flight direction (mu > 0: lift to starboard).
+  // Geometric attitude error e_R = 1/2 (R_d^T R - R^T R_d)^vee. The surfaces
+  // follow by moment inversion on the aircraft's own aerodynamic model: the
+  // angular acceleration -wn^2 e_R - 2 zeta wn omega_err needs the moment
+  // M = I a + omega x I omega; per axis the surface makes up M - M_aero(0) over
+  // its effectiveness dM/d delta at the present state (assist.wn, assist.zeta:
+  // the aircraft's data). Trim and the aerodynamic damping are thereby included.
+  const PLANE_SIN_MU_MAX = Math.sin(60 * Math.PI / 180);   // the assist's roll limit
+
   // ---------- rigid-body 6-DOF kite: dynamics ----------
   // Frames. World: AWESim's (x downwind, y to the pilot's left, z up, origin at
   // the ground station). Body: the coefficient file's FRD axes. The attitude is
@@ -467,7 +582,7 @@ const REINFLATE_TIME = 1.0;            // [s]
       const beta = va > 1e-9 ? Math.asin(clamp(vab[1] / va, -1, 1)) : 0;
       const twoVa = 2 * Math.max(va, 1e-9);
       const ph = this.b * om[0] / twoVa, qh = this.c * om[1] / twoVa, rh = this.b * om[2] / twoVa;
-      const ev = co.evaluate(alpha, beta, env.up, env.us, va, ph, qh, rh);
+      const ev = co.evaluate(alpha, beta, env.up, env.us, va, ph, qh, rh, env.surf);
       const qS = 0.5 * env.rho * va * va * this.S;
       // collapsed canopy: tumbling drag at the CoM, rate damping, no lift
       const Fdrag = mul(vab, -qS * CD_COLLAPSED / Math.max(va, 1e-9));
@@ -624,7 +739,24 @@ const REINFLATE_TIME = 1.0;            // [s]
       // the kite model: "rom" (point mass, ROM forces, turn-rate law) or "6dof"
       // (rigid body from the coefficient file, RigidKite)
       this.model = opts.model || "rom";
-      if (this.model === "6dof") {
+      if (this.model === "ap2" || this.model === "megawes") {
+        // a rigid-wing aircraft (AP2_DATA, MEGAWES_DATA) with its own tether and
+        // ground station, no optimum (AWETrim's is the V3's); only the wind
+        // profile is shared
+        const a = opts.plane || (this.model === "ap2" ? globalThis.AP2_DATA : globalThis.MEGAWES_DATA);
+        if (!a) throw new Error(`model '${this.model}' needs its data (kites/${this.model}.js)`);
+        const area = Math.PI * Math.pow(a.tether.diameter / 2, 2);
+        const { linear_density, ...teth } = a.tether;
+        this.data = data = { ...data, tether: { ...teth, density: linear_density / area }, winch: { ...a.winch }, optimum: null };
+        this.optimum = null;
+        this.areaTether = area;
+        this.tetherMassPerM = a.tether.linear_density;
+        this.EA = (a.tether.E ?? E_TETHER) * area;
+        this.mWing = a.mass; this.mKcu = 0; this.m = a.mass;
+        this.plane = a;
+        this.coeffs6 = makePlaneCoeffs(a);
+        this.rb = new RigidKite(this.coeffs6);
+      } else if (this.model === "6dof") {
         if (!data.coeffs6dof) throw new Error("model '6dof' needs KITE_DATA.coeffs6dof (export_kite_data.py --coeffs6dof)");
         this.coeffs6 = makeCoeffs6dof(data.coeffs6dof);
         this.rb = new RigidKite(this.coeffs6);
@@ -634,6 +766,8 @@ const REINFLATE_TIME = 1.0;            // [s]
 
     reset(opts = {}) {
       // launch: KCU 2 m above the grass at the window centre, at rest, nose up
+      // the aircraft have no ground launch here: they start in flight
+      if (this.plane && opts.launch) opts = { ...this.plane.start, ...opts, launch: false, speed: opts.speed ?? this.plane.start.speed ?? 25 };
       this.launching = !!opts.launch;
       if (this.launching) opts = { ...opts, headingUp: true, speed: 0, azimuthDeg: 0 };
       // or in flight at a given KCU position and velocity (startPos, startVel:
@@ -680,14 +814,21 @@ const REINFLATE_TIME = 1.0;            // [s]
       this.cmd = { us: 0, up: this.up, vWinch: 0, windRef: opts.windRef ?? prev.windRef ?? 8, rateScale: prev.rateScale ?? 1,
         winchMode: prev.winchMode ?? "speed",           // "speed": vWinch set (manual); "auto": pumping phases
         autoDepower: prev.autoDepower ?? true,          // auto winch: it sets the depower too (Easy), or the pilot does (Hard)
-        pump: { ...PUMP_DEFAULTS, ...(prev.pump || {}) } };
+        pump: { ...PUMP_DEFAULTS, ...(this.plane ? this.plane.pump : {}), ...(prev.pump || {}) },
+        // aircraft: assist on (turn or mu, alphaSet) or the surfaces direct (surf)
+        assist: prev.assist ?? true, turn: 0, mu: 0, alphaSet: this.plane ? this.plane.assist.alphaOut : 0, surf: [0, 0, 0] };
+      if (this.plane) {
+        // the assist's memory: eased turn, last track and bank, measured rates
+        this.turnF = 0; this.muPrev = undefined; this.muDot = 0;
+        this.surf = [0, trimElevator(this.coeffs6, this.plane.assist.alphaOut, this.plane.surfaces.max[1]), 0];
+        this.cmd.surf = this.surf.slice();
+      }
       this.Tfilt = this.Tground;
       this.vInt = 0; this.vIntHi = 0;
       this.upOver = 0;                                // auto depower: overspeed depower (integral)
       this.phase = "out";                             // pumping phase (auto winch)
       this.cycle = { phase: null, open: false, tStart: 0, eStart: 0, Lstart: 0, Lpeak: 0, eOut: 0, eIn: 0,
         last: null, count: 0, closed: 0, energyValid: 0, validTime: 0, bestPower: 0 };
-      this.gust = 0;
       // tether break: the cut segment, per-segment rest lengths from then on,
       // the drum trip, the touchdown
       this.broken = null; this.lens = null; this.tBreak = 0; this.tripped = false; this.breakCause = null;
@@ -774,14 +915,15 @@ const REINFLATE_TIME = 1.0;            // [s]
     // force or speed); the optimum's mean operating points [v, T].
     winchLaw() {
       const d = this.data, pc = this.cmd.pump, opt = this.optimum, w = this.cmd.windRef, vmax = d.winch.speed_max;
-      const cap = d.tether.force_max, fit = opt && opt.fit ? opt.fit(w) : null, lin = fit && fit[0] > 0;
+      const cap = Math.min(d.tether.force_max, pc.forceMaxOut ?? Infinity), lin0 = pc.lineOut;   // lineOut [T0, slope]: v = (T - T0) / slope (no optimum)
+      const fit = opt && opt.fit ? opt.fit(w) : lin0 ? [1 / lin0[1], -lin0[0] / lin0[1]] : null, lin = fit && fit[0] > 0;
       const curve = (scale) => lin ? (T) => clamp(fit[0] * Math.min(T, cap) / scale + fit[1], 0, vmax)
                                    : (T) => Math.min(Math.sqrt(Math.max(Math.min(T, cap), 0) / (pc.curveK * scale)), vmax);
       const inverse = (scale) => lin ? (v) => (v - fit[1]) / fit[0] * scale : (v) => pc.curveK * v * v * scale;
       return {
         out: curve(pc.scaleOut), outTension: inverse(pc.scaleOut), outOpt: curve(1),
-        forceMin: pc.forceMin, forceMax: cap, vDriveMax: V_DRIVE_MAX,
-        inMode: pc.inMode, forceIn: pc.forceMin * pc.scaleIn, speedIn: pc.speedIn * pc.scaleIn,
+        forceMin: pc.forceMin, forceMax: cap, vDriveMax: d.winch.drive_speed_max ?? V_DRIVE_MAX,
+        inMode: pc.inMode, forceIn: (pc.forceReelIn ?? pc.forceMin) * pc.scaleIn, speedIn: pc.speedIn * pc.scaleIn,
         optOut: opt ? [opt.at("reel_out_speed", w), opt.at("reel_out_tension", w)] : null,
         optIn: opt ? [opt.at("reel_in_speed", w), opt.at("reel_in_tension", w)] : null,
       };
@@ -826,7 +968,8 @@ const REINFLATE_TIME = 1.0;            // [s]
       }
     }
 
-    wind(z) { return [windSpeed(this.cmd.windRef, z) + this.gust, 0, 0]; }
+    // steady wind along x, the profile only (no turbulence model for now)
+    wind(z) { return [windSpeed(this.cmd.windRef, z), 0, 0]; }
 
     // one step of dt [s]: kite forces once, then the kite + tether on substeps
     step(dt) {
@@ -863,7 +1006,10 @@ const REINFLATE_TIME = 1.0;            // [s]
           if (this.phase === "out" && this.L >= pc.lengthOut) this.setPhase("in");
           else if (this.phase === "in" && this.L <= pc.lengthIn) this.setPhase("out");
         }
-        const opt = this.optimum, cap = d.tether.force_max;
+        // the reel-out's top force: the tether rating, or the winch law's own cap (MegAWES: 1 MN)
+        const opt = this.optimum, cap = Math.min(d.tether.force_max, cmd.pump.forceMaxOut ?? Infinity);
+        // force-loop gain and integral time: the winch's (aircraft), else the V3-sized defaults
+        const kF = d.winch.force_gain ?? WINCH_FORCE_GAIN, tI = d.winch.integral_time ?? WINCH_INTEGRAL_TIME;
         if (opt) {
           // phase lengths and depower of the optimum at the set wind
           pc.lengthIn = opt.at("length_min", cmd.windRef); pc.lengthOut = opt.at("length_max", cmd.windRef);
@@ -876,11 +1022,11 @@ const REINFLATE_TIME = 1.0;            // [s]
           // the curve (W/S scale its tension) between the minimum force and the
           // rating; min / max selectors with anti-windup make the switches bumpless
           const law = this.winchLaw(), T = this.Tfilt, vMid = law.out(T);
-          const eLo = (T - law.forceMin) / WINCH_FORCE_GAIN;          // below F_min: reel in to hold it
-          this.vInt = clamp(this.vInt + eLo / WINCH_INTEGRAL_TIME * dt, d.winch.speed_min - eLo, vMid - eLo);
+          const eLo = (T - law.forceMin) / kF;          // below F_min: reel in to hold it
+          this.vInt = clamp(this.vInt + eLo / tI * dt, d.winch.speed_min - eLo, vMid - eLo);
           const vLo = this.vInt + eLo;
-          const eHi = (T - cap) / WINCH_FORCE_GAIN;                   // at the rating: reel out to hold it
-          this.vIntHi = clamp(this.vIntHi + eHi / WINCH_INTEGRAL_TIME * dt, vLo - eHi, V_DRIVE_MAX - eHi);
+          const eHi = (T - cap) / kF;                   // at the rating: reel out to hold it
+          this.vIntHi = clamp(this.vIntHi + eHi / tI * dt, vLo - eHi, (d.winch.drive_speed_max ?? V_DRIVE_MAX) - eHi);
           const vOut = this.vIntHi + eHi;
           this.forceActive = vOut < vMid - 1e-6 ? law.forceMin : vOut > vMid + 1e-6 ? cap : Math.min(law.outTension(vMid), cap);
           vSet = this.t < this.holdUntil ? this.vWinch : vOut;
@@ -899,14 +1045,14 @@ const REINFLATE_TIME = 1.0;            // [s]
           this.vInt = this.vWinch;                        // a bumpless switch to force control
         } else {
           if (cmd.autoDepower) cmd.up = pc.upIn;
-          this.forceActive = pc.forceMin * pc.scaleIn;
-          const err = (this.Tfilt - this.forceActive) / WINCH_FORCE_GAIN;
+          this.forceActive = (pc.forceReelIn ?? pc.forceMin) * pc.scaleIn;
+          const err = (this.Tfilt - this.forceActive) / kF;
           // reel-in: brake and reel in only, never pay out. Above the set force
           // (just after the switch, while the kite depowers) the drum stops at
           // once instead of reeling out until the tension has fallen; the drive
           // holds up to the rating, above it the drum yields. Integrator clamped
           // to [speed_min, 0] (no wind-up).
-          this.vInt = clamp(this.vInt + err / WINCH_INTEGRAL_TIME * dt, d.winch.speed_min - err, -err);
+          this.vInt = clamp(this.vInt + err / tI * dt, d.winch.speed_min - err, -err);
           vSet = Math.min(this.vInt + err, 0);
         }
       }
@@ -916,7 +1062,7 @@ const REINFLATE_TIME = 1.0;            // [s]
       const aCmd = clamp((vWinchCmd - this.vWinch) / dt, -accMax, accMax);
       const Fdrive = this.Tground - mDrum * aCmd;          // drive force for aCmd at the tether (m dv/dt = T - F)
       const aDrum = Fdrive > Fmax ? (this.Tground - Fmax) / mDrum : Fdrive < -Fmax ? (this.Tground + Fmax) / mDrum : aCmd;
-      this.vWinch = clamp(this.vWinch + aDrum * dt, d.winch.speed_min, V_DRIVE_MAX);
+      this.vWinch = clamp(this.vWinch + aDrum * dt, d.winch.speed_min, d.winch.drive_speed_max ?? V_DRIVE_MAX);
       this.driveSaturated = Fdrive > Fmax;
       if (this.rb) { this.step6dof(dt); return; }
 
@@ -934,9 +1080,6 @@ const REINFLATE_TIME = 1.0;            // [s]
       }
       const vel = this.v[N_SEG];
       const rho = airDensity(z);
-      // gusts: Ornstein-Uhlenbeck, ~10 % turbulence, 3 s correlation
-      const sigma = (cmd.turbulence ?? 0.1) * cmd.windRef, tauG = 3;
-      this.gust += -this.gust / tauG * dt + sigma * Math.sqrt(2 * dt / tauG) * gaussian();
       const vw = this.wind(z);
       const va = sub(vw, vel);
       const vaN = Math.max(norm(va), 0.1);
@@ -1099,7 +1242,102 @@ const REINFLATE_TIME = 1.0;            // [s]
 
     // ---------- 6dof: the rigid-body kite ----------
     env6dof() {
-      return { wind: (pW) => this.wind(pW[2]), rho: airDensity(this.rb.p[2]), g: G, up: this.up, us: this.us, collapsed: this.collapsed };
+      return { wind: (pW) => this.wind(pW[2]), rho: airDensity(this.rb.p[2]), g: G, up: this.up, us: this.us, collapsed: this.collapsed,
+               surf: this.surf };
+    }
+
+    // aircraft: the surface commands (assist or direct), then the servos (first
+    // order, rate and deflection limited)
+    planeSurfaces(dt) {
+      const a = this.plane, cmd = this.cmd, rb = this.rb, co = this.coeffs6, lim = a.surfaces.max;
+      let target = cmd.surf;
+      if (cmd.assist) {
+        const R = rb.R(), pHat = unit(rb.p);
+        // nose along the tangential airflow (no sideslip), pitched against the
+        // actual inflow (reel-out / -in included: it tilts it)
+        const vaPred = sub(rb.v, this.wind(rb.p[2]));
+        let vT = perp(vaPred, pHat);
+        if (norm(vT) < 1) vT = perp([R[0], R[3], R[6]], pHat);   // slow: the nose's direction
+        const x0 = unit(vT), z0 = mul(pHat, -1);
+        const pitch = cmd.alphaSet - Math.atan2(dot(vaPred, z0), dot(vaPred, x0));
+        const cp = Math.cos(pitch), sp = Math.sin(pitch);
+        const x1 = sub(mul(x0, cp), mul(z0, sp)), z1 = add(mul(z0, cp), mul(x0, sp));
+        // the roll for the commanded course rate cmd.turn (about the outward
+        // radial; > 0: right turn as seen by the pilot) with gravity's share
+        // taken out: chi_dot = -(a_lift / v_t) sin(mu) - g e_z.(p x v) / v_t
+        // (ap2_path_following.py); 0 = a great circle on the sphere
+        const vt = Math.max(norm(perp(rb.v, pHat)), 1), va = Math.max(norm(vaPred), 1);
+        const CZ = this.coeffs6.evaluate(cmd.alphaSet, 0, 0, 0, va).CF[2];
+        const aLift = 0.5 * airDensity(rb.p[2]) * va * va * a.S * Math.max(-CZ, 0.1) / a.mass;
+        const track = norm(perp(rb.v, pHat)) > 1 ? unit(perp(rb.v, pHat)) : x0;
+        const chiG = -G * cross(pHat, track)[2] / vt;
+        // the turn command eased in over the roll's time (assist.turnTau): a step
+        // asked the yaw to turn before the wing had banked (rudder saturated, sideslip)
+        const tauT = a.assist.turnTau ?? 0;
+        const sinMuMax = a.assist.muMax !== undefined ? Math.sin(a.assist.muMax) : PLANE_SIN_MU_MAX;   // the bank limit
+        this.turnF = cmd.turn === null ? 0 : (this.turnF ?? 0) + (cmd.turn - (this.turnF ?? 0)) * (tauT > 0 ? Math.min(dt / tauT, 1) : 1);
+        const muCmd = cmd.turn === null ? cmd.mu
+          : Math.asin(clamp(-(this.turnF - chiG) * vt / aLift, -sinMuMax, sinMuMax));
+        // the bank moves no faster than the aircraft rolls (assist.muRate [rad/s]:
+        // MegAWES's ailerons need ~2 s for a reversal)
+        const muRate = a.assist.muRate ?? Infinity, mu0 = this.muPrev ?? muCmd;
+        const mu = mu0 + clamp(muCmd - mu0, -muRate * dt, muRate * dt);
+        this.mu = mu;
+        const z2 =add(mul(z1, Math.cos(mu)), mul(cross(x1, z1), Math.sin(mu))), y2 = cross(z2, x1);
+        const Rd = [x1[0], y2[0], z2[0], x1[1], y2[1], z2[1], x1[2], y2[2], z2[2]];
+        // M = R_d^T R
+        const M = new Array(9);
+        for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) M[3 * i + j] = Rd[i] * R[j] + Rd[3 + i] * R[3 + j] + Rd[6 + i] * R[6 + j];
+        const eR = [0.5 * (M[7] - M[5]), 0.5 * (M[2] - M[6]), 0.5 * (M[3] - M[1])];
+        // damp the rate error only: the desired frame turns at the commanded
+        // course rate about the radial and drifts over the sphere at v_t / l
+        // (damping the whole rate fought every turn: rudder against it, sideslip)
+        // the course rate this bank gives (the clipped one, not the command: yawing
+        // faster than the aircraft turns is sideslip)
+        // the course rate commanded (eased), or with a bank-rate limit the one
+        // the present bank gives; measuring the course rate instead dropped the
+        // yaw damping in reversals (seeded tests)
+        const chiDot = isFinite(muRate) ? chiG - aLift * Math.sin(mu) / vt : this.turnF;
+        // ... and rolls at the bank's rate about the flight direction (without it the
+        // damping held every reversal back: MegAWES rolled out too late and slipped)
+        const muDotRaw = this.muPrev === undefined ? 0 : (mu - this.muPrev) / Math.max(dt, 1e-6);
+        this.muPrev = mu;
+        this.muDot = (this.muDot ?? 0) + (muDotRaw - (this.muDot ?? 0)) * Math.min(dt / 0.1, 1);
+        const omDes = mat3Tvec(R, add(add(mul(pHat, chiDot), mul(cross(pHat, track), vt / Math.max(norm(rb.p), 1))), mul(x1, this.muDot)));
+        const omErr = sub(rb.omega, omDes);
+        // moment inversion on the present state (last step's loads)
+        const inf = this.info6, wn = a.assist.wn, zeta = a.assist.zeta;
+        const accDes = [0, 1, 2].map((k) => -wn[k] * wn[k] * eR[k] - 2 * zeta * wn[k] * omErr[k]);
+        const om = rb.omega, Mreq = add(mat3vec(rb.I, accDes), cross(om, mat3vec(rb.I, om)));
+        const moment = (sv) => {
+          const e = co.evaluate(inf.alpha, inf.beta, 0, 0, inf.va, inf.ph, inf.qh, inf.rh, sv).CM;
+          return [inf.qS * a.b * e[0], inf.qS * a.c * e[1], inf.qS * a.b * e[2]];
+        };
+        // per axis the deflection whose moment comes closest to M_req, searched over
+        // the whole range on the model (not extrapolated from the slope: an
+        // all-moving fin stalls past ~20 deg of sideslip + rudder, and pushing on
+        // lost every yaw moment): 16 samples, the linear guess, then refined
+        const M0 = moment([0, 0, 0]);
+        target = [0, 1, 2].map((k) => {
+          const err = (d) => { const sv = [0, 0, 0]; sv[k] = d; return Math.abs(moment(sv)[k] - Mreq[k]); };
+          const h = 0.05 * lim[k], sv = [0, 0, 0]; sv[k] = h;
+          const B = (moment(sv)[k] - M0[k]) / h;
+          const cand = [this.surf[k]];
+          if (Math.abs(B) > 1e-9) cand.push(clamp((Mreq[k] - M0[k]) / B, -lim[k], lim[k]));
+          for (let i = 0; i <= 16; i++) cand.push(-lim[k] + 2 * lim[k] * i / 16);
+          let best = cand[0], eBest = err(best);
+          for (const d of cand) { const e = err(d); if (e < eBest - 1e-9 * (1 + eBest)) { best = d; eBest = e; } }
+          for (let step = lim[k] / 16; step > lim[k] / 512; step /= 2)
+            for (const d of [best - step, best + step]) { const dc = clamp(d, -lim[k], lim[k]), e = err(dc); if (e < eBest) { best = dc; eBest = e; } }
+          return best;
+        });
+        this.eR = eR;
+      }
+      const tau = 0.05;
+      this.surf = this.surf.map((s, k) => {
+        const tgt = clamp(target[k], -lim[k], lim[k]);
+        return s + clamp((tgt - s) / tau, -a.surfaces.rate[k], a.surfaces.rate[k]) * dt;
+      });
     }
 
     // Start: the bridle point at pos with velocity vKite, body z toward the
@@ -1161,9 +1399,7 @@ const REINFLATE_TIME = 1.0;            // [s]
       // (no launch speed push, unlike the ROM: the kite rests on the grass and
       // is towed up -- simulateTether, step -- which keeps the lines loaded; a
       // forced climb outran its own lift and slackened them)
-      // gusts: Ornstein-Uhlenbeck, ~10 % turbulence, 3 s correlation (as the ROM)
-      const sigma = (cmd.turbulence ?? 0.1) * cmd.windRef, tauG = 3;
-      this.gust += -this.gust / tauG * dt + sigma * Math.sqrt(2 * dt / tauG) * gaussian();
+      if (this.plane) this.planeSurfaces(dt);
       const info = this.info6 = rb.loads(this.env6dof());
       const FaW = mat3vec(R, info.Faero);
 
@@ -1201,9 +1437,11 @@ const REINFLATE_TIME = 1.0;            // [s]
       const loadReversed = info.CF ? info.CF[2] > FRONT_COLLAPSE_CZ : false;
       this.negLiftTime = loadReversed && this.betaOutTime === 0 && this.alphaHighTime === 0
         ? (this.negLiftTime || 0) + dt : 0;
-      const wa0 = (d.coeffs6dof.reference || {}).wing_alpha;
+      const wa0 = co.data.reference.wing_alpha;
       const alphaWingNow = wa0 ? info.alpha - interpClamped(wa0.u_p, wa0.offset, this.up) : info.alpha;
-      if (!this.collapsed && !this.launching && this.broken === null) {
+      if (this.plane) {
+        // a rigid wing does not collapse: it stalls, spins or hits the ground
+      } else if (!this.collapsed && !this.launching && this.broken === null) {
         // sideslip past the beta grid and a deep (back) stall past the top of
         // the alpha grid are warnings only (out.sideslip, out.deepStall), free
         // kite included: past the grids the loads blend into drag (sideslip) or
@@ -1239,10 +1477,10 @@ const REINFLATE_TIME = 1.0;            // [s]
       // the wing's own angle of attack (the ROM's; its stall angle is on it): the tables'
       // alpha is the rigid body's in the powered trim's frame, and depowering rotates the
       // wing inside the body (u_p 2.5: ~12.5 deg there where the wing flies at ~0 deg)
-      const wa = (d.coeffs6dof.reference || {}).wing_alpha;
+      const wa = co.data.reference.wing_alpha;
       const alphaWing = wa ? info.alpha - interpClamped(wa.u_p, wa.offset, this.up) : info.alpha;
       const aBox = co.validity.alpha || [ax.alpha[0], ax.alpha[ax.alpha.length - 1]];
-      const mWingNodes = ((d.coeffs6dof.rigid_body.mass_breakdown || {}).wing_nodes) ?? this.mWing;
+      const mWingNodes = ((co.data.rigid_body.mass_breakdown || {}).wing_nodes) ?? this.mWing;
       this.out = {
         t: this.t, height: posN[2], r: rN, L: this.L,
         elevation: Math.asin(clamp(erN[2], -1, 1)) * 180 / Math.PI,
@@ -1263,10 +1501,10 @@ const REINFLATE_TIME = 1.0;            // [s]
         reinflated: this.reinflated || 0,                 // collapses recovered so far
         alphaValid: info.alpha >= aBox[0] && info.alpha <= aBox[1],
         alphaWingDeg: alphaWing * 180 / Math.PI,
-        stalled: alphaWing > d.rom.params.angle_of_attack_stall,
+        stalled: alphaWing > (co.stallAlpha ?? d.rom.params.angle_of_attack_stall),
         overload: this.T > d.tether.force_max,
         va_vec: vaVec, Fbridle: mul(add(FaW, [0, 0, -mWingNodes * G]), -1), er: et, heading: unit(perp(ex, et)),
-        model: "6dof", q: rb.q.slice(), omega: rb.omega.slice(),
+        model: this.model, q: rb.q.slice(), omega: rb.omega.slice(), surf: this.surf ? this.surf.slice() : null,
         clamped: info.clamped, clampedAxes: STATIC_AXES.filter((_, i) => info.staticMask & (1 << i)),
         ...this.breakOut(),
       };
@@ -1367,16 +1605,8 @@ const REINFLATE_TIME = 1.0;            // [s]
     }
   }
 
-  let spare = null;
-  function gaussian() {
-    if (spare !== null) { const s = spare; spare = null; return s; }
-    let u, v, s;
-    do { u = Math.random() * 2 - 1; v = Math.random() * 2 - 1; s = u * u + v * v; } while (s >= 1 || s === 0);
-    const f = Math.sqrt(-2 * Math.log(s) / s);
-    spare = v * f; return u * f;
-  }
 
   globalThis.KitePhysics = { interp, KiteSim, makeRom, windSpeed, airDensity, N_SEG, vec: { add, sub, mul, dot, cross, norm, unit },
-    makeCoeffs6dof, RigidKite, AD_TO_WORLD, SUBSTEPS, ITERATIONS,
+    makeCoeffs6dof, makeCoeffsAP2, makeCoeffsMegAWES, makePlaneCoeffs, trimElevator, RigidKite, AD_TO_WORLD, SUBSTEPS, ITERATIONS,
     mat: { mat3vec, mat3Tvec, mat3mul, mat3inv, quatMul, quatToMat, matToQuat, quatNormalize } };
 })();

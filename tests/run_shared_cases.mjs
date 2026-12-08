@@ -17,7 +17,7 @@
 // The cases belong to one coefficient file: their coeffs.sha256 must match
 // KITE_DATA.coeffs6dof.source.sha256 (--allow-sha-mismatch to only warn).
 //
-//   node tests/run_shared_cases.mjs [--cases FILE] [--data web/kite_data.js] [--verbose]
+//   node tests/run_shared_cases.mjs [--cases FILE] [--data web/kites/v3.js] [--verbose]
 import fs from "node:fs";
 import path from "node:path";
 import { ROOT, argValue, loadPhysics, kiteDataPath, stepLink, report, fmt } from "./lib.mjs";

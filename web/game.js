@@ -4,6 +4,42 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);   // physics frame: z up, x downwind
 const DATA = globalThis.KITE_DATA;
+// The kite (web/kites/): the LEI-V3 (default), or with ?kite=ap2 | megawes a rigid-wing
+// aircraft (experimental) with its own tether and ground station for the HUD, the plots
+// and the limits; the V3's optimum (and its ghost) does not apply. The menu reloads the
+// page with the kite chosen there.
+const KITES = { v3: DATA, ap2: globalThis.AP2_DATA, megawes: globalThis.MEGAWES_DATA };
+const KITE = (() => { const k = new URLSearchParams(location.search).get("kite"); return k && KITES[k] ? k : "v3"; })();
+const PLANE = KITE === "v3" ? null : KITES[KITE];
+if (PLANE) {
+  const { linear_density, ...teth } = PLANE.tether;
+  DATA.tether = { ...teth, density: linear_density / (Math.PI * (teth.diameter / 2) ** 2) };
+  DATA.winch = { ...PLANE.winch };
+  delete DATA.optimum;
+}
+// every kite in the same words, from its data: name, type, span, area, mass
+function kiteFacts(k) {
+  const d = KITES[k];
+  if (!d) return null;
+  if (k === "v3") {
+    const ref = (d.coeffs6dof || {}).reference, rb = (d.coeffs6dof || {}).rigid_body;
+    return { name: "LEI-V3", type: "soft kite", b: ref ? ref.b_ref : null, S: ref ? ref.S_ref : null, m: rb ? rb.mass : d.mass, extra: " with its KCU" };
+  }
+  return { name: k === "ap2" ? "Ampyx AP2" : "MegAWES", type: "rigid wing", b: d.b, S: d.S, m: d.mass, extra: "" };
+}
+const factsText = (f) => [f.b && `${f.b.toFixed(1)} m span`, f.S && `${f.S.toFixed(f.S < 100 ? 1 : 0)} m²`].filter(Boolean).join(", ");
+const massText = (m) => m >= 1000 ? `${(m / 1000).toFixed(1)} t` : `${m.toFixed(1)} kg`;
+// the aircraft's texts: menu, help, the tether span shown
+const PLANE_TEXT = {
+  ap2: { short: "AP2", span: "flown", spanNote: "Malz 2019's flown cycle, est.", windDefault: 8,
+         sub: "Aerodynamics, mass, inertia and tether from the published reference model of Malz et al. 2019, a rigid-body aircraft on the dynamic tether. The ground station is read off the paper's flown pumping cycle; parts are estimates. No optimum is known for the AP2.",
+         winch: "Automatic winch (reel-out on the paper's flown force–speed line, reel-in at 8 m/s)",
+         hard: "Hands off it flies trimmed for a few seconds, then spirals." },
+  megawes: { short: "MegAWES", span: "MegAWES", spanNote: "MegAWES's reel-out end and retraction target", windDefault: 12,
+         sub: "TU Delft's reference aircraft for a 3 MW system. Aerodynamics, mass, inertia, tether, winch and shape from the open-source MegAWES simulator (Apache-2.0), a rigid-body aircraft on the dynamic tether; parts are estimates. No optimum in AWESim yet.",
+         winch: "Automatic winch as in MegAWES (reel-out T = 4C v², 0.5–1 MN; reel-in at 470 kN)",
+         hard: "It is heavy and slow to answer: plan the turns early; the ailerons alone barely roll it." },
+}[KITE] || null;
 const { KiteSim, vec } = globalThis.KitePhysics;
 
 // ---------------- scene ----------------
@@ -194,11 +230,13 @@ function updateGhost(o) {
   ghostKite.position.set(...[0, 1, 2].map((c) => g.xyz[3 * i + c] * (1 - a) + g.xyz[3 * j + c] * a));
 }
 function ghostInfo() {
-  if (!GHOSTS.length) return "ghost        — (no optimum table)";
+  if (!GHOSTS.length) return `ghost        — (${PLANE ? `no optimum known for the ${PLANE_TEXT.short}` : "no optimum table"})`;
   const k = ghostWindIndex(sim.cmd.windRef), g = GHOSTS[k];
   return `ghost        ${ghostOn ? "on" : "off"} (G): optimum at ${DATA.optimum.wind[k]} m/s, ${(DATA.optimum.power[k] / 1000).toFixed(2)} kW, cycle ${g.period.toFixed(0)} s`;
 }
 
+// the tether span shown: AWETrim's optimum (V3), the aircraft's reference cycle (no optimum known)
+const SPAN = PLANE ? PLANE_TEXT.span : "recommended";
 // ---------------- kite model (deformed shapes from the ROM identification sweep) ----------------
 // DATA.shapes: the coupled VSM + wireframe states on a (u_p, u_s) grid, every
 // node in the kite frame (KCU at the origin, z along the bridle resultant,
@@ -262,7 +300,58 @@ const kcu = new THREE.Mesh(new THREE.CylinderGeometry(DATA.kcu.diameter / 2, DAT
 kcu.rotation.x = Math.PI / 2;   // cylinder axis along local z (tether)
 kite.add(kcu);
 
+// ---------------- aircraft (body axes FRD: x forward, y starboard, z down) ----------------
+// AP2: simple boxes, the surfaces on their hinges; MegAWES: its own mesh (below)
+// Visual sizes: span, chord and areas from AP2_DATA, the rest a guess. Surfaces
+// turn about their hinges: + = trailing edge down (elevator), the right aileron
+// up / left down (+aileron), the rudder trailing edge to port (+rudder).
+const plane = new THREE.Group();
+const ap2Surf = {};
+if (KITE === "ap2") {
+  const A = PLANE, white = new THREE.MeshStandardMaterial({ color: 0xf2f2ee, roughness: 0.6 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x30363c, roughness: 0.5 }), accent = new THREE.MeshStandardMaterial({ color: 0xff6a1a, roughness: 0.6 });
+  const box = (sx, sy, sz, mat, x = 0, y = 0, z = 0, parent = plane) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat); m.position.set(x, y, z); parent.add(m); return m; };
+  // a control surface: hinge at (x, y, z), chord cs behind it
+  const surface = (sx, sy, sz, mat, x, y, z) => {
+    const g = new THREE.Group(); g.position.set(x, y, z); plane.add(g);
+    box(sx, sy, sz, mat, -sx / 2, 0, 0, g); return g; };
+  const fus = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.07, 3.2, 16), dark);
+  fus.rotation.z = Math.PI / 2; fus.position.set(-0.55, 0, 0); plane.add(fus);
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 10), dark); nose.position.set(1.05, 0, 0); plane.add(nose);
+  const ca = 0.2 * A.c, cw = A.c - ca;                                  // aileron chord, wing box chord
+  box(cw, A.b, 0.06, white, 0.15, 0, -0.08);                            // wing
+  box(cw, 0.08, 0.07, accent, 0.15, A.b / 2, -0.08);                    // tips
+  box(cw, 0.08, 0.07, accent, 0.15, -A.b / 2, -0.08);
+  const hinge = 0.15 - cw / 2;
+  box(ca, A.b * 0.5, 0.04, white, hinge - ca / 2, 0, -0.08);            // inboard trailing edge (flaps, fixed)
+  ap2Surf.ar = surface(ca, A.b * 0.25, 0.04, accent, hinge, A.b * 0.375, -0.08);
+  ap2Surf.al = surface(ca, A.b * 0.25, 0.04, accent, hinge, -A.b * 0.375, -0.08);
+  box(0.25, 1.6, 0.04, white, -1.95, 0, 0);                             // horizontal tail
+  ap2Surf.e = surface(0.15, 1.6, 0.03, accent, -2.075, 0, 0);
+  box(0.3, 0.04, 0.55, white, -1.95, 0, -0.3);                          // fin (up: -z)
+  ap2Surf.r = surface(0.15, 0.03, 0.55, accent, -2.1, 0, -0.3);
+  scene.add(plane);
+  kite.visible = false;
+} else if (KITE === "megawes") {
+  // MegAWES: its mesh (plane_image.mat, scaled to the span), about the CoM; the
+  // surfaces are not separate parts of it
+  const g = new THREE.BufferGeometry(), v = Float32Array.from(PLANE.mesh.v);
+  for (let i = 0; i < v.length; i += 3) for (let k = 0; k < 3; k++) v[i + k] -= PLANE.cog[k];
+  g.setAttribute("position", new THREE.BufferAttribute(v, 3)); g.setIndex(PLANE.mesh.f); g.computeVertexNormals();
+  plane.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xf2f2ee, roughness: 0.6, side: THREE.DoubleSide, flatShading: true })));
+  scene.add(plane);
+  kite.visible = false;
+}
+function updatePlane(o) {
+  if (!o.surf || !ap2Surf.ar) return;
+  const [da, de, dr] = o.surf;
+  ap2Surf.ar.rotation.y = -da; ap2Surf.al.rotation.y = da; ap2Surf.e.rotation.y = de; ap2Surf.r.rotation.z = dr;
+}
+
 const V = (a) => new THREE.Vector3(a[0], a[1], a[2]);
+// the aileron as the aircraft gives it: in degrees, or normalised (MegAWES, +-1)
+const fmtAil = (x) => PLANE && PLANE.surfaces.aileronUnit === "normalised" ? `${x >= 0 ? " " : ""}${x.toFixed(2)} ` : `${(x * 57.3).toFixed(1).padStart(5)}°`;
 // bracket of x in a sorted grid: index i and weight f of g[i + 1], clamped to the grid
 function bracket(g, x) {
   if (x <= g[0]) return [0, 0];
@@ -335,6 +424,7 @@ function updateKiteShape(up, us) {
 // kite model: the rigid-body 6-DOF kite by default (needs KITE_DATA.coeffs6dof);
 // ?model=rom flies AWETrim's reduced-order point-mass model instead
 const MODEL = (() => {
+  if (PLANE) return KITE;
   const m = new URLSearchParams(location.search).get("model");
   if (m === "rom") return "rom";
   if (!DATA.coeffs6dof) { console.warn("the kite data has no coeffs6dof: flying the ROM"); return "rom"; }
@@ -350,7 +440,7 @@ const MODEL = (() => {
   if (variant) DATA.coeffs6dof.rigid_body = variant;
   else console.warn(`&rigid=${name}: no such rigid_body_variants entry, flying the file's rigid body`);
 })();
-const sim = new KiteSim(DATA, { windRef: 8, launch: true, model: MODEL });
+const sim = new KiteSim(DATA, { windRef: PLANE_TEXT ? PLANE_TEXT.windDefault : 8, launch: true, model: MODEL });
 let paused = false, camMode = 1, helpVisible = true;   // default: pilot wide
 // game modes: the winch is automatic in both (force curve on the reel-out,
 // tension on the reel-in, trip after a break); the player holds Space to reel
@@ -359,7 +449,9 @@ let paused = false, camMode = 1, helpVisible = true;   // default: pilot wide
 let mode = "easy", inMenu = true;
 const CAM_MODES = ["pilot", "pilot wide", "chase", "orbit"];
 let firstFrame = true, orbitInit = false, zbCentre = [0, 0, 1];
-const orbitOffset = new THREE.Vector3(-20, -20, 6);
+// the camera's distances scale with the aircraft (MegAWES: ~5x the V3's span)
+const VIEW = PLANE ? Math.max(1, PLANE.b / 8.3) : 1;
+const orbitOffset = new THREE.Vector3(-20, -20, 6).multiplyScalar(VIEW);
 // debug URL options: ?model=rom (reduced-order kite; 6dof is the default) &warm=SECONDS (pre-simulate) &cam=0..3 &off=x,y,z (orbit offset) &fov=DEG &us=STEERING
 // &brk=SECONDS (tether break during the warm-up)
 const params = new URLSearchParams(location.search);
@@ -469,7 +561,7 @@ function updateRun(o, dtSim) {
   if (run.over || inMenu || !o.cycle) return;
   checkSnap(o);
   const Tmax = DATA.tether.force_max, scored = runLength > 0;
-  if (scored && mode === "easy" && o.T > OVERLOAD_TRIP * Tmax) {
+  if (scored && mode !== "hard" && o.T > OVERLOAD_TRIP * Tmax) {
     if (!run.inOverload) { run.inOverload = true; toast(`<span class="warn">Overload</span> — tension above ${(OVERLOAD_TRIP * Tmax / 1000).toFixed(1)} kN: fly higher or less crosswind (a strike in Hard)`, 3); }
   } else if (scored && mode === "hard" && o.T > OVERLOAD_TRIP * Tmax) {
     run.overT += dtSim;
@@ -545,7 +637,7 @@ function fmtTime(sec) { sec = Math.max(0, Math.ceil(sec)); return `${Math.floor(
 // ---------------- entry screen ----------------
 const ROM_MIN_TENSION = ((DATA.rom.validity || {}).min_tether_force_n ?? 602);
 const menu = document.getElementById("menu");
-let menuWind = 8;
+let menuWind = PLANE_TEXT ? PLANE_TEXT.windDefault : 8;
 const HELP = {
   easy: `<b>EASY</b> · automatic winch and depower<br>
 <b>←/→</b> or <b>A/D</b> steer &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>V</b> reel-in at constant force / speed &nbsp; <b>F</b> winch plot<br>
@@ -554,10 +646,56 @@ const HELP = {
 <b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>V</b> reel-in at constant force / speed &nbsp; <b>F</b> winch plot<br>
 <b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
 };
+if (PLANE) {
+  HELP.easy = `<b>${PLANE_TEXT.short} · EASY</b> · attitude assist: you command the turn, it holds the angle of attack (lower on the reel-in)<br>
+<b>←/→</b> or <b>A/D</b> turn (as seen from the ground) &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>F</b> winch plot<br>
+<b>Tab</b> details &nbsp; <b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`;
+  HELP.hard = `<b>${PLANE_TEXT.short} · HARD</b> · direct surfaces, no assist<br>
+<b>←/→</b> aileron &nbsp; <b>↑/↓</b> elevator trim (more / less angle of attack, stays) &nbsp; <b>Q/E</b> rudder &nbsp; hold <b>Space</b> reel in &nbsp; <b>W/S</b> more / less &nbsp; <b>F</b> winch plot<br>
+<b>Tab</b> details &nbsp; <b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`;
+}
+HELP.auto = `<b>AUTOPILOT</b> · it flies AWETrim's optimal cycle (the ghost) on its own: path following after awes-dynamics, Easy's winch and depower<br>
+<b>←/→</b> take over the steering while held &nbsp; <b>F</b> winch plot &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost &nbsp; <b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu`;
 const MODE_TEXT = {
+  auto: "<b>Autopilot</b>: the kite flies AWETrim's optimal cycle at the wind (the ghost's path) by itself: gain-scheduled LQR path following on the tether sphere with curvature feedforward (awes-dynamics' V3 path-following controller), the course rate turned into steering through AWETrim's turn-rate law. The winch and the depower are Easy's; if the reel-out falls short of the optimum's length it flies another figure-eight. Starts in flight. <b>←/→</b> take over while held.",
   easy: "<b>Easy</b>: the winch and the depower follow AWETrim's optimal cycle at the wind (reel-out on its force–speed line, reel-in at its tension). You steer, hold <b>Space</b> to reel in and release it to reel out.",
-  hard: "<b>Hard</b>: the winch is automatic as in Easy (hold <b>Space</b> to reel in), the depower is yours (<b>↑/↓</b>): power up for the reel-out, depower for the reel-in, and depower in gusts to keep the drum below its top speed. Overloads and overspeeds are strikes.",
+  hard: "<b>Hard</b>: the winch is automatic as in Easy (hold <b>Space</b> to reel in), the depower is yours (<b>↑/↓</b>): power up for the reel-out, depower for the reel-in, and depower when the drum nears its top speed. Overloads and overspeeds are strikes.",
 };
+if (PLANE) {
+  const P = PLANE_TEXT.short, deg = (r) => (r * 180 / Math.PI).toFixed(0).replace("-", "−");
+  MODE_TEXT.easy = `<b>${P} Easy</b>: an attitude assist: <b>←/→</b> command the turn, gravity is compensated, the angle of attack is held (${deg(PLANE.assist.alphaOut)}° reel-out, ${deg(PLANE.assist.alphaIn)}° reel-in). ${PLANE_TEXT.winch}, hold <b>Space</b> to reel in.`;
+  MODE_TEXT.hard = `<b>${P} Hard</b>: the surfaces are yours: <b>←/→</b> aileron, <b>↑/↓</b> elevator trim, <b>Q/E</b> rudder. ${PLANE_TEXT.hard} ${PLANE_TEXT.winch}, hold <b>Space</b> to reel in.`;
+  // the menu: the aircraft, no optimum and no ghost
+  const mq = (sel) => document.querySelector(sel);
+  const f = kiteFacts(KITE);
+  mq("#menu .sub").innerHTML = `Fly the ${f.name} (experimental): a ${f.type}, ${factsText(f)}, ${massText(f.m)}. ${PLANE_TEXT.sub}`;
+  mq('#menu [data-run="300"]').innerHTML = `<b>Timed run</b><span>A 5-minute scored run. You start in flight, nose up, at ${PLANE.start.tetherLength} m and pump cycle after cycle; the score is the net energy of complete cycles.</span>`;
+  mq('#menu [data-run="0"]').innerHTML = "<b>Free flight</b><span>Start in flight and fly as long as you like. No score; the wind can be changed in flight (<b>+/−</b>).</span>";
+  mq('#menu [data-mode="easy"]').textContent = "Easy · attitude assist";
+  mq('#menu [data-mode="hard"]').textContent = "Hard · direct surfaces";
+  mq('#menu [data-mode="auto"]').style.display = "none";
+  mq("#menu [data-ghost]").parentElement.parentElement.style.display = "none";
+  mq("#menu .note").innerHTML = `Easy: ←/→ turn, Space reel in. Hard: ←/→ aileron, ↑/↓ elevator trim, Q/E rudder. Fly loops across the wind while reeling out, then fly straight and hold Space to reel in (the ${SPAN} span: ${PLANE.pump.lengthIn}–${PLANE.pump.lengthOut} m). Paid out to its full length, the tether snaps at the drum. In Hard, three strikes (overload or drum overspeed) end the run. Esc returns here.`;
+}
+// the kite: the menu reloads the page with it (?kite=)
+if (!PLANE) {
+  const f = kiteFacts("v3");
+  document.querySelector("#menu .sub").innerHTML = `Fly the TU Delft ${f.name}: a ${f.type}, ${factsText(f)}, ${massText(f.m)}${f.extra}. ` +
+    "A rigid-body kite with forces and moments from AWETrim's aerostructural model, dynamic tether, deformed shapes.";
+}
+document.querySelectorAll("#menu [data-kite]").forEach((b) => {
+  b.style.display = KITES[b.dataset.kite] ? "" : "none";
+  const f = kiteFacts(b.dataset.kite);
+  if (f) b.textContent = `${f.name} · ${f.type} · ${factsText(f)}`;
+  b.classList.toggle("sel", b.dataset.kite === KITE);
+  b.addEventListener("click", () => {
+    if (b.dataset.kite === KITE) return;
+    const q = new URLSearchParams(location.search);
+    ["model", "rigid", "mode", "warm", "run"].forEach((k) => q.delete(k));
+    if (b.dataset.kite === "v3") q.delete("kite"); else q.set("kite", b.dataset.kite);
+    location.search = q.toString();
+  });
+});
 function selectMode(m) {
   mode = m;
   menu.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("sel", b.dataset.mode === m));
@@ -581,7 +719,7 @@ function selectGhost(on) {
 
 // The wind profile of the set wind (speed over height) with the band of
 // heights the optimal cycle flies in, and the optimum's key numbers.
-const PROFILE_TOP = 420;                               // [m] plotted height
+const PROFILE_TOP = KITE === "megawes" ? 800 : 420;   // [m] plotted height
 function windProfileText() {
   const W = DATA.wind || { model: "log", z0: 0.1, height_ref: 10 };
   return W.model === "explog"
@@ -636,7 +774,8 @@ function drawWindProfile(wind) {
 // Scored runs start in flight where the ghost (the optimal cycle) starts its
 // reel-out, so both fly from the same point; free flight starts on the ground.
 function startOpts(wind) {
-  if (runLength === 0) return { windRef: wind, launch: true };
+  if (PLANE) return { windRef: wind, launch: true, headingUp: true };   // in flight, nose up (no ground launch)
+  if (runLength === 0 && mode !== "auto") return { windRef: wind, launch: true };
   if (!GHOSTS.length) return { windRef: wind };
   const g = GHOSTS[ghostWindIndex(wind)], p = g.xyz.slice(0, 3), q = g.xyz.slice(3, 6);
   // the drum at the optimum's mean reel-out speed (its cycle starts with the drum nearly stopped)
@@ -648,11 +787,16 @@ function startSim(wind) {
   sim.cmd.vWinch = 0;
   sim.reset(startOpts(wind));
   ghostPhase = null;
+  // the autopilot flies the ghost's cycle at this wind
+  autopilot = mode === "auto" && GHOSTS.length ? new globalThis.KiteAutopilot.V3Autopilot(sim, GHOSTS[ghostWindIndex(wind)]) : null;
 }
+let autopilot = null;
 function startGame(m, wind, fromMenu) {
   mode = m;
   sim.cmd.winchMode = "auto";
-  sim.cmd.autoDepower = m === "easy";
+  sim.cmd.autoDepower = m !== "hard";
+  if (!PLANE) delete sim.cmd.pump.forceReelIn;       // (the autopilot's reel-in force, if it flew last; the aircraft's is their data)
+  sim.cmd.assist = m === "easy";                     // aircraft: the attitude assist (Easy) or the surfaces direct (Hard)
   sim.cmd.pump.autoSwitch = false;                   // the phase is the player's: Space held = reel-in
   startSim(wind);
   trailCount = 0; paused = false; inMenu = false;
@@ -662,9 +806,9 @@ function startGame(m, wind, fromMenu) {
   document.getElementById("help").innerHTML = HELP[m];
   // the wind the run is flown in
   const gh = ghostHeights(wind);
-  const zFly = gh ? gh.outMean : 150;
+  const zFly = gh ? gh.outMean : PLANE ? PLANE.start.tetherLength * Math.sin(PLANE.start.elevationDeg * Math.PI / 180) : 150;
   toast(`Wind <b>${wind} m/s</b> at ${WIND_HREF} m → <b>${globalThis.KitePhysics.windSpeed(wind, zFly).toFixed(1)} m/s</b> at ${zFly.toFixed(0)} m, ` +
-        `where the optimum reels out${optPower() ? ` · optimum ${(optPower() / 1000).toFixed(1)} kW` : ""}`, 7);
+        (PLANE ? `where the ${PLANE_TEXT.short} flies` : `where the optimum reels out${optPower() ? ` · optimum ${(optPower() / 1000).toFixed(1)} kW` : ""}`), 7);
 }
 function showMenu() {
   inMenu = true; paused = true;
@@ -692,10 +836,46 @@ if (params.has("warm")) { const n = +params.get("warm") * 240; for (let i = 0; i
 } }
 if (inMenu) showMenu();
 
+// aircraft inputs: Easy commands the course rate, Hard the surfaces. The
+// surfaces' signs differ between the aircraft (the AP2's +aileron rolls left, MegAWES's right):
+// each key acts by the moment it makes, found once from the aircraft's own model
+const PLANE_SIGN = PLANE ? (() => {
+  const K = globalThis.KitePhysics, co = sim.coeffs6, a = PLANE.assist.alphaOut;
+  const de = K.trimElevator(co, a, PLANE.surfaces.max[1]), cm = (sv) => co.evaluate(a, 0, 0, 0, 30, 0, 0, 0, sv).CM;
+  return [0, 1, 2].map((k) => { const sv = [0, de, 0]; sv[k] += 0.05 * PLANE.surfaces.max[k]; return Math.sign(cm(sv)[k] - cm([0, de, 0])[k]) || 1; });
+})() : null;
+let planeLast = performance.now(), apOverride = false;
+function readInputsPlane() {
+  const now = performance.now(), dt = Math.min((now - planeLast) / 1000, 0.1); planeLast = now;
+  const left = keys.has("arrowleft") || keys.has("a"), right = keys.has("arrowright") || keys.has("d");
+  if (!inMenu && !paused && !run.over && sim.broken === null) {
+    const want = keys.has(" ") ? "in" : "out";
+    if (sim.phase !== want) sim.setPhase(want);
+  }
+  const cmd = sim.cmd, A = PLANE.assist, m = PLANE.surfaces.max, [sa, se, sr] = PLANE_SIGN;
+  if (cmd.assist) {
+    cmd.turn = A.turnRate * ((right ? 1 : 0) - (left ? 1 : 0));   // > 0: right turn as seen from the ground
+    cmd.alphaSet = sim.phase === "in" ? A.alphaIn : A.alphaOut;
+    cmd.surf = sim.surf.slice();                       // bumpless to Hard
+  } else {
+    // the pilot sees the belly: a right turn (as seen from the ground) rolls the
+    // aircraft to its left (M_x < 0), half the aileron's range
+    cmd.surf[0] = -sa * 0.5 * m[0] * ((right ? 1 : 0) - (left ? 1 : 0));
+    // ↑: more angle of attack (nose up, M_y > 0), the full range in 7.5 s; it stays
+    const trim = se * m[1] / 7.5 * dt;
+    if (keys.has("arrowup")) cmd.surf[1] = Math.min(Math.max(cmd.surf[1] + trim, -m[1]), m[1]);
+    if (keys.has("arrowdown")) cmd.surf[1] = Math.min(Math.max(cmd.surf[1] - trim, -m[1]), m[1]);
+    // E: the nose to the aircraft's left (M_z < 0: right as seen from the ground), a third of the range
+    cmd.surf[2] = -sr * m[2] / 3 * ((keys.has("e") ? 1 : 0) - (keys.has("q") ? 1 : 0));
+  }
+}
 function readInputs() {
+  if (PLANE) { readInputsPlane(); return; }
   const c = DATA.controls;
   const left = keys.has("arrowleft") || keys.has("a"), right = keys.has("arrowright") || keys.has("d");
   // +u_s turns the kite left as seen by the pilot
+  apOverride = left || right;
+  if (autopilot && !apOverride) return;              // the autopilot steers and sets the phase
   sim.cmd.us = (left ? c.steering_range[1] : 0) + (right ? c.steering_range[0] : 0);
   if (holdSteer !== null && !left && !right) sim.cmd.us = holdSteer;
   // the pumping phase: reel-in while Space is held
@@ -703,7 +883,7 @@ function readInputs() {
     const want = keys.has(" ") ? "in" : "out";
     if (sim.phase !== want) sim.setPhase(want);
   }
-  if (mode === "easy" && !sim.tripped) return;       // the auto winch sets the depower (until it trips)
+  if (mode !== "hard" && !sim.tripped) return;       // the auto winch sets the depower (until it trips)
   if (keys.has("arrowup")) sim.cmd.up = c.depower_range[0];
   else if (keys.has("arrowdown")) sim.cmd.up = c.depower_range[1];
   else sim.cmd.up = sim.up;
@@ -723,7 +903,7 @@ function frame(now) {
   let stepped = 0;
   if (!paused && !inMenu && !run.over) {
     acc += elapsed;
-    while (acc >= DT) { sim.step(DT); acc -= DT; stepped += DT; }
+    while (acc >= DT) { if (autopilot && !apOverride) autopilot.update(); sim.step(DT); acc -= DT; stepped += DT; }
   }
   updateRun(sim.out, stepped);
   const o = sim.out;
@@ -749,7 +929,8 @@ function frame(now) {
     kite.quaternion.setFromRotationMatrix(basis);
   }
   kite.position.copy(p);
-  updateKiteShape(sim.up, sim.us);
+  if (PLANE) { plane.position.copy(p); plane.quaternion.set(o.q[1], o.q[2], o.q[3], o.q[0]); updatePlane(o); }
+  else updateKiteShape(sim.up, sim.us);
 
   // tether: smooth curve through the simulated nodes (drum -> kite)
   const j = sim.broken;
@@ -769,18 +950,18 @@ function frame(now) {
 
   // camera
   const mode = CAM_MODES[camMode];
-  const kiteCentre = p.clone().addScaledVector(V(zbCentre), 9);   // the wing, not the KCU
+  const kiteCentre = p.clone().addScaledVector(V(zbCentre), PLANE ? 0 : 9);   // the wing, not the KCU (aircraft: the CoM)
   if (mode === "pilot" || mode === "pilot wide") {
     camera.position.set(-14, -6, 1.8);          // beside the ground station, upwind
     camLook.copy(firstFrame ? kiteCentre : camLook.lerp(kiteCentre, 0.25));
     camera.lookAt(camLook);
     // pilot: zoom so the kite spans ~1/6 of the view; wide: the whole window
     const dist = camera.position.distanceTo(kiteCentre);
-    camera.fov = mode === "pilot" ? THREE.MathUtils.clamp(2 * Math.atan(26 / dist) * 180 / Math.PI, 8, 60) : 70;
+    camera.fov = mode === "pilot" ? THREE.MathUtils.clamp(2 * Math.atan(26 * VIEW / dist) * 180 / Math.PI, 8, 60) : 70;
     camera.updateProjectionMatrix();
   } else if (mode === "chase") {
     const h = V(o.heading), er = V(o.er);
-    const target = kiteCentre.clone().addScaledVector(h, -28).addScaledVector(er, -10);
+    const target = kiteCentre.clone().addScaledVector(h, -28 * VIEW).addScaledVector(er, -10 * VIEW);
     camera.position.copy(firstFrame ? target : camera.position.lerp(target, 0.08));
     camLook.copy(firstFrame ? kiteCentre : camLook.lerp(kiteCentre, 0.3)); camera.lookAt(camLook);
     if (camera.fov !== 50) { camera.fov = 50; camera.updateProjectionMatrix(); }
@@ -819,6 +1000,8 @@ function updateWinchPlot(o) {
   if (o.t - plotTrailT >= PLOT_TRAIL_DT) { plotTrail.push([o.vWinch, o.Tground]); plotTrailT = o.t; }
   while (plotTrail.length > PLOT_TRAIL_TIME / PLOT_TRAIL_DT) plotTrail.shift();
   const law = sim.winchLaw(), Fmax = DATA.tether.force_max, vmax = DATA.winch.speed_max;
+  // the reel-out's top force: the rating, or the winch law's own cap (MegAWES: 1 MN)
+  const Fcap = Math.min(Fmax, sim.cmd.pump.forceMaxOut ?? Infinity);
   const W = 290, H = 190, L = 30, R = 8, T = 8, B = 20;
   const vLo = DATA.winch.speed_min, vHi = WINCH_BAR_TOP, Thi = 1.25 * Fmax;
   const X = (v) => (L + (W - L - R) * (Math.min(Math.max(v, vLo), vHi) - vLo) / (vHi - vLo)).toFixed(1);
@@ -828,16 +1011,19 @@ function updateWinchPlot(o) {
   const Fmin = law.forceMin;
   const pts = (f) => {
     const a = [`${X(vLo)},${Y(Fmin)}`];
-    for (let i = 0; i <= 40; i++) { const t = Fmin + (Fmax - Fmin) * i / 40; a.push(`${X(f(t))},${Y(t)}`); }
-    a.push(`${X(vHi)},${Y(Fmax)}`);
+    for (let i = 0; i <= 40; i++) { const t = Fmin + (Fcap - Fmin) * i / 40; a.push(`${X(f(t))},${Y(t)}`); }
+    a.push(`${X(vHi)},${Y(Fcap)}`);
     return a.join(" ");
   };
   const out = o.phase === "out" && !o.launching, inn = o.phase === "in" && !o.launching;
   const GREEN = "#5ccf7f", BLUE = "#5aa0ff";
   let g = "";
-  for (const v of [-8, -4, 0, 4]) if (v >= vLo && v <= vHi)
+  // grid: the V3's (4 m/s, 4 kN), coarser for the larger winches
+  const vStep = vHi - vLo > 30 ? 10 : 4;
+  const tStep = Thi <= 25e3 ? 4000 : (() => { const r = Thi / 4, e = 10 ** Math.floor(Math.log10(r)); return [1, 2, 5, 10].map((k) => k * e).find((k) => k >= r); })();
+  for (let v = Math.ceil(vLo / vStep) * vStep; v <= vHi; v += vStep)
     g += `<line x1="${X(v)}" x2="${X(v)}" y1="${T}" y2="${H - B}" stroke="#2c4862"/><text x="${X(v)}" y="${H - 6}" text-anchor="middle">${v}</text>`;
-  for (let t = 0; t <= Thi; t += 4000)
+  for (let t = 0; t <= Thi; t += tStep)
     g += `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" stroke="#2c4862"/><text x="${L - 4}" y="${+Y(t) + 3}" text-anchor="end">${t / 1000}</text>`;
   g += `<line x1="${L}" x2="${W - R}" y1="${Y(Fmax)}" y2="${Y(Fmax)}" stroke="#ff8a5c" stroke-dasharray="4 3"/>` +
        `<line x1="${X(vmax)}" x2="${X(vmax)}" y1="${T}" y2="${H - B}" stroke="#ff8a5c" stroke-dasharray="4 3"/>` +
@@ -855,9 +1041,9 @@ function updateWinchPlot(o) {
   const pump = sim.cmd.pump;
   const inTxt = law.inMode === "speed" ? `constant speed ${law.speedIn.toFixed(1)} m/s` : `constant force ${(law.forceIn / 1000).toFixed(1)} kN`;
   plotEl.innerHTML = `<b>Winch</b> <span class="dim">tension over reel speed · F hides</span><br><svg width="${W}" height="${H}">${g}</svg><br>` +
-    `<span style="color:${GREEN}">${out ? "▶ " : ""}reel-out curve ×${pump.scaleOut.toFixed(2)}</span> <span class="dim">(dashed: optimum; holds ${(Fmin / 1000).toFixed(1)}–${(Fmax / 1000).toFixed(1)} kN)</span><br>` +
+    `<span style="color:${GREEN}">${out ? "▶ " : ""}reel-out curve ×${pump.scaleOut.toFixed(2)}</span> <span class="dim">(${sim.optimum ? "dashed: optimum; " : ""}holds ${(Fmin / 1000).toFixed(1)}–${(Fcap / 1000).toFixed(1)} kN)</span><br>` +
     `<span style="color:${BLUE}">${inn ? "▶ " : ""}reel-in: ${inTxt} ×${pump.scaleIn.toFixed(2)}</span> <span class="dim">(V: ${law.inMode === "speed" ? "force" : "speed"})</span><br>` +
-    `<span class="dim">W/S: more / less (this phase) · rings: the optimum</span>`;
+    `<span class="dim">W/S: more / less (this phase)${sim.optimum ? " · rings: the optimum" : ""}</span>`;
 }
 
 // ---------------- HUD ----------------
@@ -869,7 +1055,7 @@ function bar(x, lo, hi, centred) {
 }
 // reeling speed: from the top reel-in speed to past the top reel-out speed
 // (overspeed), filled from zero; marks at zero and the top reel-out speed
-const WINCH_BAR_TOP = 6;                               // [m/s] right end of the bar
+const WINCH_BAR_TOP = Math.max(6, DATA.winch.speed_max + 1);   // [m/s] right end of the bar (AP2: past its 10 m/s)
 function winchBar(o) {
   const lo = DATA.winch.speed_min, hi = WINCH_BAR_TOP, at = (v) => 100 * Math.min(Math.max((v - lo) / (hi - lo), 0), 1);
   const v = o.vWinch, col = o.overspeed ? "#ff6b6b" : v >= 0 ? "#5ccf7f" : "#5aa0ff";
@@ -898,7 +1084,7 @@ const DEPOWER_TOL = 0.1;                               // [m] Hard: depower this
 const PHASE_TEXT = { out: "REEL-OUT <small>· fly figure-eights, powered</small>",
                      in: "REEL-IN <small>· climb to the zenith, depowered</small>" };
 function updatePhase(o) {
-  const easy = mode === "easy", chase = runLength > 0;
+  const easy = mode !== "hard", chase = runLength > 0;
   const ph = o.launching ? null : o.phase;
   if (inMenu || run.over || !ph || o.broken !== null) { phaseEl.style.display = "none"; return; }
   phaseEl.style.display = "";
@@ -907,17 +1093,17 @@ function updatePhase(o) {
   if (ph === "out" && o.L > Lmax - MAX_LENGTH_WARN) {
     cls = "soon"; html = `TETHER ALMOST FULLY OUT <small>· hold Space to reel in, or it snaps at ${Lmax.toFixed(0)} m</small>`;
   } else if (chase && ph === "out" && o.L >= lOut) {
-    cls = "soon"; html = `REEL IN NOW <small>· hold Space: the recommended span ends at ${lOut.toFixed(0)} m${easy ? "" : ", depower (↓)"}</small>`;
+    cls = "soon"; html = `REEL IN NOW <small>· hold Space: the ${SPAN} span ends at ${lOut.toFixed(0)} m${easy || PLANE ? "" : ", depower (↓)"}</small>`;
   } else if (chase && ph === "in" && o.L <= lIn) {
-    cls = "soon"; html = `REEL OUT NOW <small>· release Space: the recommended span starts at ${lIn.toFixed(0)} m${easy ? "" : ", power up (↑)"}</small>`;
+    cls = "soon"; html = `REEL OUT NOW <small>· release Space: the ${SPAN} span starts at ${lIn.toFixed(0)} m${easy || PLANE ? "" : ", power up (↑)"}</small>`;
   } else if (chase && ph === "out" && (lOut - o.L) / Math.max(o.vWinch, 0.3) < PHASE_WARN) {
     cls = "soon"; html = `Reel-in in ${Math.max((lOut - o.L) / Math.max(o.vWinch, 0.3), 0).toFixed(0)} s <small>· climb toward the zenith, then hold Space</small>`;
   } else if (chase && ph === "in" && (o.L - lIn) / Math.max(-o.vWinch, 0.3) < PHASE_WARN) {
     cls = "soon"; html = `Reel-out in ${Math.max((o.L - lIn) / Math.max(-o.vWinch, 0.3), 0).toFixed(0)} s <small>· get ready to dive into figure-eights, then release Space</small>`;
-  } else if (!easy && ph === "in" && o.up < pump.upIn - DEPOWER_TOL) {
+  } else if (!easy && !PLANE && ph === "in" && o.up < pump.upIn - DEPOWER_TOL) {
     // Hard: the depower is the pilot's; point at the optimum's setting
     cls = "soon"; html = `REEL-IN <small>· depower (↓) to the blue mark, ${pump.upIn.toFixed(2)} m</small>`;
-  } else if (!easy && ph === "out" && o.up > pump.upOut + DEPOWER_TOL) {
+  } else if (!easy && !PLANE && ph === "out" && o.up > pump.upOut + DEPOWER_TOL) {
     cls = "soon"; html = `REEL-OUT <small>· power up (↑) to the green mark, ${pump.upOut.toFixed(2)} m</small>`;
   }
   phaseEl.className = cls;
@@ -941,13 +1127,13 @@ function tetherLine(o) {
   let note;
   if (runLength > 0) {
     const inSpan = o.L >= lIn - 1 && o.L <= lOut + 1;
-    note = `<span style="color:${inSpan ? "#ffe27a" : "#ffb347"}">recommended ${lIn.toFixed(0)}–${lOut.toFixed(0)} m</span>`;
+    note = `<span style="color:${inSpan ? "#ffe27a" : "#ffb347"}">${SPAN} ${lIn.toFixed(0)}–${lOut.toFixed(0)} m</span>`;
   } else note = `<span class="dim">of ${o.Lmax.toFixed(0)} m</span>`;
   return `tether   ${strokeBar(o)} ${o.L.toFixed(0)} m ${note}`;
 }
 function updateHud(o) {
   updatePhase(o);
-  const c = DATA.controls, easy = mode === "easy", cy = o.cycle, pump = sim.cmd.pump;
+  const c = DATA.controls, easy = mode !== "hard", cy = o.cycle, pump = sim.cmd.pump;
   const phase = o.broken !== null ? "TETHER BROKEN" : o.launching ? "LAUNCH" : o.phase === "out" ? "REEL-OUT" : "REEL-IN";
   const clock = runLength > 0 ? `⏱ ${fmtTime(runLength - o.t)}` : "free flight";
   const cycAvg = cy.open ? (o.energy - cy.eStart) / Math.max(o.t - cy.tStart, 1e-6) : null;
@@ -959,11 +1145,12 @@ function updateHud(o) {
   ];
   const spd = o.overspeed ? ` <span class="bad">OVERSPEED</span>` : atLimit ? ` <span class="warn">at limit</span>` : "";
   lines.push(`winch    ${winchBar(o)} ${o.vWinch >= 0 ? " " : ""}${o.vWinch.toFixed(1)} m/s${spd}`,
-             `depower  ${depowerBar(o)} ${o.up.toFixed(2)} m`,
+             o.surf ? `surfaces ail ${fmtAil(o.surf[0])}  elev ${(o.surf[1] * 57.3).toFixed(1).padStart(5)}°  rud ${(o.surf[2] * 57.3).toFixed(1).padStart(5)}°   α ${o.alphaDeg.toFixed(1)}°  β ${o.betaDeg.toFixed(1)}°  va ${o.va.toFixed(0)} m/s`
+                    : `depower  ${depowerBar(o)} ${o.up.toFixed(2)} m`,
              tetherLine(o),
              `height   ${o.height.toFixed(0)} m   el ${o.elevation.toFixed(0)}°   az ${o.azimuth.toFixed(0)}°`,
              `wind     <b>${o.vw.toFixed(1)} m/s</b> at the kite <span class="dim">(${sim.cmd.windRef} m/s at ${WIND_HREF} m)</span>`,
-             `steer    ${bar(o.us, c.steering_range[0], c.steering_range[1], true)}`);
+             PLANE ? `turn     ${o.turnRate.toFixed(2)} rad/s` : `steer    ${bar(o.us, c.steering_range[0], c.steering_range[1], true)}`);
   if (runLength > 0)
     lines.push(`score    <b>${(cy.energyValid / 3600).toFixed(0)} Wh</b> · ${cy.count} cycle${cy.count === 1 ? "" : "s"}${cy.bestPower > 0 ? ` · best ${(cy.bestPower / 1000).toFixed(1)} kW` : ""}`);
   else if (cy.last && cy.last.valid)
@@ -977,7 +1164,7 @@ function updateHud(o) {
     const last = cy.last;
     details.innerHTML =
 `<b>Details</b>   t ${o.t.toFixed(1)} s   cam ${CAM_MODES[camMode]}
-wind @${WIND_HREF} m    ${sim.cmd.windRef.toFixed(0)} m/s   at kite ${o.vw.toFixed(1)} m/s   optimum ${optPower() ? (optPower() / 1000).toFixed(2) + " kW" : "—"}
+wind @${WIND_HREF} m    ${sim.cmd.windRef.toFixed(0)} m/s   at kite ${o.vw.toFixed(1)} m/s${PLANE ? "" : `   optimum ${optPower() ? (optPower() / 1000).toFixed(2) + " kW" : "—"}`}
 ${ghostInfo()}
 position     az ${o.azimuth.toFixed(0)}°  el ${o.elevation.toFixed(0)}°  r ${o.r.toFixed(0)} m
 kite speed   ${o.vTau.toFixed(1)} m/s   v_a ${o.va.toFixed(1)} m/s   v_r ${o.vr.toFixed(1)} m/s
@@ -985,11 +1172,11 @@ kite speed   ${o.vTau.toFixed(1)} m/s   v_a ${o.va.toFixed(1)} m/s   v_r ${o.vr.
 roll         ${o.rollDeg.toFixed(0)}°   turn ${(o.turnRate * 180 / Math.PI).toFixed(0)}°/s   <span class="${Math.abs(o.betaDeg) > 30 ? "warn" : ""}">sideslip ${o.betaDeg.toFixed(0)}°</span>
 tension      kite ${(o.T / 1000).toFixed(2)} kN   ground ${(o.Tground / 1000).toFixed(2)} kN
 tether       ${o.sag >= 0 ? "sag " + o.sag.toFixed(1) : "stretch " + (-o.sag).toFixed(1)} m   rating ${(DATA.tether.force_max / 1000).toFixed(1)} kN
-steering     u_s ${o.us.toFixed(2)}   power tape ${o.up.toFixed(2)} m
+${o.surf ? `surfaces     aileron ${fmtAil(o.surf[0]).trim()}  elevator ${(o.surf[1] * 57.3).toFixed(1)}°  rudder ${(o.surf[2] * 57.3).toFixed(1)}°  ${sim.cmd.assist ? "(assist)" : "(direct)"}` : `steering     u_s ${o.us.toFixed(2)}   power tape ${o.up.toFixed(2)} m`}
 winch        ${(o.phase === "out"
       ? `reel-out curve x${pump.scaleOut.toFixed(2)} (W/S)`
-      : `reel-in ${pump.inMode === "speed" ? "speed" : "force"} x${pump.scaleIn.toFixed(2)} (W/S, V)`) + `   depower ${pump.upOut.toFixed(2)} / ${pump.upIn.toFixed(2)} m${easy ? "" : " (yours)"}` + (sim.optimum ? "" : " (no optimum table)")}
-span         recommended ${pump.lengthIn.toFixed(0)}–${pump.lengthOut.toFixed(0)} m (the optimum's), tether ${sim.lengthMin().toFixed(0)}–${DATA.tether.length_max.toFixed(0)} m
+      : `reel-in ${pump.inMode === "speed" ? "speed" : "force"} x${pump.scaleIn.toFixed(2)} (W/S, V)`) + (PLANE ? "" : `   depower ${pump.upOut.toFixed(2)} / ${pump.upIn.toFixed(2)} m${easy ? "" : " (yours)"}` + (sim.optimum ? "" : " (no optimum table)"))}
+span         ${SPAN} ${pump.lengthIn.toFixed(0)}–${pump.lengthOut.toFixed(0)} m (${PLANE ? PLANE_TEXT.spanNote : "the optimum's"}), tether ${sim.lengthMin().toFixed(0)}–${DATA.tether.length_max.toFixed(0)} m
 energy       ${(o.energy / 3600).toFixed(1)} Wh total (incl. open cycle)
 last cycle   ${last ? `${(last.power / 1000).toFixed(2)} kW · ${last.time.toFixed(0)} s · stroke ${last.stroke.toFixed(0)} m · reel-in ${(100 * last.reelInCost).toFixed(0)} %${last.valid ? "" : " · not counted"}` : "—"}
 KCU speed    ×${sim.cmd.rateScale}`;

@@ -34,8 +34,10 @@ def main() -> None:
         if n != 1:
             raise SystemExit(f"index.html: expected one match for {pattern!r}, got {n}")
 
-    sub(r'<script src="kite_data.js"></script>', f"<script>\n{inline_js(WEB / 'kite_data.js')}\n</script>")
+    for k in ("v3", "ap2", "megawes"):            # the kites' data (web/kites/)
+        sub(f'<script src="kites/{k}.js"></script>', f"<script>\n{inline_js(WEB / 'kites' / (k + '.js'))}\n</script>")
     sub(r'<script src="physics.js"></script>', f"<script>\n{inline_js(WEB / 'physics.js')}\n</script>")
+    sub(r'<script src="autopilot.js"></script>', f"<script>\n{inline_js(WEB / 'autopilot.js')}\n</script>")
     importmap = ('<script type="importmap">\n{ "imports": {\n'
                  f'    "three": "{data_url(THREE / "three.module.js")}",\n'
                  f'    "three/addons/controls/OrbitControls.js": "{data_url(THREE / "OrbitControls.js")}"\n'

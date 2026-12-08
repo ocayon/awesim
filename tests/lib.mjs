@@ -2,7 +2,7 @@
 // The game's scripts are plain browser scripts (no modules): they are run in
 // a vm context, as the browser runs them, and read back from its globals.
 //
-// Kite data: web/kite_data.js, or the file named by --data PATH or the
+// Kite data: web/kites/v3.js, or the file named by --data PATH or the
 // AWESIM_KITE_DATA environment variable (e.g. a local export with a trial
 // coefficient file that is not committed).
 import fs from "node:fs";
@@ -18,11 +18,11 @@ export function argValue(name, fallback = null) {
 }
 
 export function kiteDataPath() {
-  return path.resolve(argValue("--data", process.env.AWESIM_KITE_DATA || path.join(ROOT, "web", "kite_data.js")));
+  return path.resolve(argValue("--data", process.env.AWESIM_KITE_DATA || path.join(ROOT, "web", "kites", "v3.js")));
 }
 
 // { KitePhysics, KITE_DATA } from a fresh vm context. seed: a deterministic
-// Math.random (the gusts), else the engine's.
+// Math.random, else the engine's (the physics draws no random numbers now).
 export function loadPhysics({ data = kiteDataPath(), seed = null } = {}) {
   const ctx = { console };
   vm.createContext(ctx);

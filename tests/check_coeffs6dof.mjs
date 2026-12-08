@@ -3,7 +3,7 @@
 // the steering sign as the file defines it (controls.sign_test), returns the
 // stored values at grid nodes and clamps and flags outside the grids.
 //
-//   node tests/check_coeffs6dof.mjs [--data web/kite_data.js]
+//   node tests/check_coeffs6dof.mjs [--data web/kites/v3.js]
 import { loadPhysics, kiteDataPath, report, fmt } from "./lib.mjs";
 
 const TOL = 1e-9;

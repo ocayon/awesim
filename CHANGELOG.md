@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- **Kites folder and kite choice.** The kites' data live in `web/kites/` (`v3.js`,
+  the former `kite_data.js`; `ap2.js`; `megawes.js`), and the start screen picks the
+  kite. Experimental rigid wings: the Ampyx AP2 (Malz et al. 2019) and MegAWES (TU
+  Delft, Apache-2.0, `export_megawes_data.py`), each with an attitude assist (Easy)
+  or direct surfaces (Hard).
+  - MegAWES's model, ported as MegAWES has it: main-wing tables, all-moving
+    stabilizers with their damping terms, aileron roll moment (tables resampled from
+    MATLAB's not-a-knot spline). Estimated (AWESim's, marked in the data): the drum's
+    length (1050 m), the start (500 m, 30 deg, 60 m/s), the winch force-loop gain, and
+    the whole attitude assist (Easy: alpha setpoints, loop bandwidths, turn rate,
+    45 deg bank limit, surface allocation by a range search on the aircraft's model).
+  - Known limits: MegAWES flies circles but crashes in fast reversals (every 5-8 s).
+- The V3 autopilot of v1.3.0 (main) is here too (`web/autopilot.js`, V3 only); main's
+  v1.2.3 (power plot) is not merged yet.
+- Tests and tools point at `web/kites/v3.js`.
+
+## v1.2.2
+
+- **Gust model removed.** Until now the wind carried an undocumented gust term in
+  every mode: one Ornstein-Uhlenbeck speed (10 % of the 6 m reference wind, 3 s
+  correlation) added to the downwind wind everywhere at once, not based on any
+  data. The wind is now the steady profile only; a documented turbulence model will
+  replace it.
+
 ## v1.2.1
 
 - **Faster reel-in at constant force.** When the reel-in starts, the drum now stops at
