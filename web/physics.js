@@ -116,6 +116,8 @@
   const START_HOLD_TIME = 1.5;            // [s] in-flight start: reel speed held while the tether settles
   const TETHER_MIN = 20;                  // [m] the drum stops reeling in here
   const LAUNCH_TETHER = 100;              // [m] tether out at launch
+const LAUNCH_TOW_TENSION = 500;         // [N] 6dof launch: the drum reels in to hold the lines at least this loaded
+const LAUNCH_TOW_GAIN = 0.05;           // [m/s per N] ... reel-in speed per newton short of it (on top of LAUNCH_PULL_SPEED)
 const LAUNCH_TE_CLEARANCE = 0.0;        // [m] 6dof launch: the canopy's trailing edge on the grass
   const LAUNCH_HEIGHT = 2;                // [m] KCU height at launch
   const LAUNCH_PULL_SPEED = -2;           // [m/s] the winch pulls the kite off the ground ...
@@ -554,6 +556,15 @@ const REINFLATE_TIME = 1.0;            // [s]
       this.setAttitude([this.q[0] + 0.5 * dq[0], this.q[1] + 0.5 * dq[1], this.q[2] + 0.5 * dq[2], this.q[3] + 0.5 * dq[3]]);
     }
 
+    // Ground contact at the bridle point: z >= zMin (one-sided, rigid; no
+    // friction). Moves the body up by the shortfall through the bridle point.
+    solveGround(zMin) {
+      const C = this.bridlePoint()[2] - zMin;
+      if (C >= 0) return;
+      const n = [0, 0, 1];
+      this.applyBridleCorrection(mul(n, -C / this.inverseMassAt(n)));
+    }
+
     // One XPBD distance constraint |x_bridle - xa| = l0 between a particle at
     // xa (inverse mass wa; 0 = fixed) and the bridle point:
     //   C = |x_b - xa| - l0,  n = (x_b - xa)/|x_b - xa|,
@@ -797,6 +808,14 @@ const REINFLATE_TIME = 1.0;            // [s]
       this.us = approach(this.us, clamp(cmd.us, c.steering_range[0], c.steering_range[1]), c.steering_rate * cmd.rateScale * dt);
       this.up = approach(this.up, clamp(cmd.up, c.depower_range[0], c.depower_range[1]), c.depower_rate * cmd.rateScale * dt);
       let vSet = pull && cmd.vWinch === 0 ? LAUNCH_PULL_SPEED : cmd.vWinch;
+      // 6dof launch: towed up -- the drum reels in as fast as needed (to its
+      // limit) to keep the lines loaded at LAUNCH_TOW_TENSION, so the kite never
+      // hangs on a slack tether; it never reels out while launching
+      // (a base reel-in all through the launch, so the drum is already moving when
+      // the kite swings up off the grass and the lines would go slack)
+      if (this.launching && this.rb && cmd.vWinch === 0)
+        vSet = clamp(LAUNCH_PULL_SPEED - LAUNCH_TOW_GAIN * Math.max(LAUNCH_TOW_TENSION - this.Tground, 0),
+                     d.winch.speed_min, 0);
       this.forceActive = null;
       // after a break the auto winch trips once it has detected the lost line:
       // the drum brakes to a stop and the depower is the pilot's
@@ -1076,7 +1095,8 @@ const REINFLATE_TIME = 1.0;            // [s]
         this.L = norm(bp);
         for (let i = 0; i <= N_SEG; i++) { this.x[i] = mul(bp, i / N_SEG); this.v[i] = [0, 0, 0]; }
         this.T = 0; this.Tground = 0; this.Tfilt = 0; this.Ftether = [0, 0, 0];
-      }
+        this.kcuGround = rb.bridlePoint()[2];            // the KCU rests on the grass at this height
+      } else this.kcuGround = undefined;
       this.x[N_SEG] = rb.bridlePoint(); this.v[N_SEG] = rb.bridleVelocity();
       this.alphaLowTime = 0; this.alphaHighTime = 0; this.betaOutTime = 0; this.lowAirspeedTime = 0;
       this.info6 = rb.loads(this.env6dof());
@@ -1087,14 +1107,9 @@ const REINFLATE_TIME = 1.0;            // [s]
     step6dof(dt) {
       const d = this.data, cmd = this.cmd, rb = this.rb, co = this.coeffs6;
       const R = rb.R();
-      if (this.launching) {
-        // near the ground the kite climbs up the window at least this fast (as the
-        // ROM, whose heading is up at launch): along the sphere's up direction
-        const erB = unit(rb.bridlePoint()), hL = unit(perp([0, 0, 1], erB));
-        const vMin = LAUNCH_SPEED_FACTOR * windSpeed(cmd.windRef, Math.max(rb.p[2], 1)) + 1;
-        const vAlong = dot(rb.v, hL);
-        if (vAlong < vMin) rb.v = add(rb.v, mul(hL, vMin - vAlong));
-      }
+      // (no launch speed push, unlike the ROM: the kite rests on the grass and
+      // is towed up -- simulateTether, step -- which keeps the lines loaded; a
+      // forced climb outran its own lift and slackened them)
       // gusts: Ornstein-Uhlenbeck, ~10 % turbulence, 3 s correlation (as the ROM)
       const sigma = (cmd.turbulence ?? 0.1) * cmd.windRef, tauG = 3;
       this.gust += -this.gust / tauG * dt + sigma * Math.sqrt(2 * dt / tauG) * gaussian();
@@ -1278,6 +1293,9 @@ const REINFLATE_TIME = 1.0;            // [s]
         }
         // ground: the line lies on the grass
         for (let i = 1; i < N; i++) if (x[i][2] < 0.02) x[i][2] = 0.02;
+        // launching: the KCU rests on the grass (the bridle point no lower than
+        // its start), so the canopy fills and loads the lines before it lifts off
+        if (rb && this.launching && this.kcuGround !== undefined) { rb.solveGround(this.kcuGround); x[N] = rb.bridlePoint(); }
         for (let i = 1; i <= nFree; i++) v[i] = mul(sub(x[i], prev[i]), 1 / hs);
         if (rb) { rb.updateVelocities(hs); x[N] = rb.bridlePoint(); v[N] = rb.bridleVelocity(); }
         // on the grass: Coulomb friction on the line's weight (sticks when
