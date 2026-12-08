@@ -58,6 +58,9 @@
              border-radius: 8px; font-size: 12px; line-height: 1.45; pointer-events: none; white-space: pre; }
   #winchplot { position: absolute; bottom: 96px; right: 10px; background: rgba(10,20,30,0.72); color: #e8f0f6; padding: 8px 10px;
                border-radius: 8px; font-size: 12px; line-height: 1.5; pointer-events: none; }
+  #powerplot { position: absolute; bottom: 96px; right: 10px; background: rgba(10,20,30,0.72); color: #e8f0f6; padding: 8px 10px;
+               border-radius: 8px; font-size: 12px; line-height: 1.5; pointer-events: none; }
+  #powerplot svg text { fill: #a9bccb; font: 10px system-ui, sans-serif; }
   #winchplot svg text { fill: #a9bccb; font: 10px system-ui, sans-serif; }
   #toast { position: absolute; bottom: 86px; left: 50%; transform: translateX(-50%); background: rgba(10,20,30,0.85); color: #eef4f9;
            padding: 10px 16px; border-radius: 10px; font: 15px system-ui, sans-serif; opacity: 0; transition: opacity 0.4s; pointer-events: none; }
@@ -75,7 +78,7 @@
 <div id="phase"></div>
 <div id="status"></div>
 <div id="menu" style="display:none"><div class="card">
-  <h1>AWESim <span class="dim" style="font-size:0.45em;font-weight:normal">v1.2.2</span></h1>
+  <h1>AWESim <span class="dim" style="font-size:0.45em;font-weight:normal">v1.3.0</span></h1>
   <p class="sub">Fly the TU Delft LEI-V3 kite: a rigid-body kite with forces and moments from AWETrim's aerostructural model, dynamic tether, deformed shapes.</p>
   <div class="row">Kite <span class="runs"><button data-kite="v3">LEI-V3</button><button data-kite="ap2">Ampyx AP2</button><button data-kite="megawes">MegAWES</button></span></div>
   <div class="modes">
@@ -94,6 +97,7 @@
 </div></div>
 <div id="details" style="display:none"></div>
 <div id="winchplot" style="display:none"></div>
+<div id="powerplot" style="display:none"></div>
 <div id="toast"></div>
 <div id="results" style="display:none"></div>
 <div id="help">

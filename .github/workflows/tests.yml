@@ -23,5 +23,7 @@ jobs:
         run: node tests/check_coeffs6dof.mjs
       - name: Shared cases (awes-dynamics)
         run: node tests/run_shared_cases.mjs
+      - name: Autopilot (LQR, optimal-cycle flight)
+        run: node tests/test_autopilot.mjs
       - name: Benchmark
         run: node tests/bench_6dof.mjs --seconds 20

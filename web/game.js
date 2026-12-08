@@ -488,6 +488,7 @@ window.addEventListener("keydown", (e) => {
     case "v": pump.inMode = pump.inMode === "speed" ? "force" : "speed";
       toast(`Reel-in at constant ${pump.inMode === "speed" ? "speed" : "force"} (V switches)`, 3); break;
     case "f": plotOn = !plotOn; break;
+    case "e": powerOn = !powerOn; break;
     case "g": ghostOn = !ghostOn; toast(ghostOn ? "Ghost on: AWETrim's optimal cycle, restarted with each reel-out" : "Ghost off", 3); break;
     case "h": helpVisible = !helpVisible; document.getElementById("help").style.display = helpVisible ? "" : "none"; break;
   }
@@ -640,24 +641,24 @@ const menu = document.getElementById("menu");
 let menuWind = PLANE_TEXT ? PLANE_TEXT.windDefault : 8;
 const HELP = {
   easy: `<b>EASY</b> · automatic winch and depower<br>
-<b>←/→</b> or <b>A/D</b> steer &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>V</b> reel-in at constant force / speed &nbsp; <b>F</b> winch plot<br>
+<b>←/→</b> or <b>A/D</b> steer &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>V</b> reel-in at constant force / speed &nbsp; <b>F</b> winch plot &nbsp; <b>E</b> power plot<br>
 <b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
   hard: `<b>HARD</b> · automatic winch, manual depower<br>
-<b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>V</b> reel-in at constant force / speed &nbsp; <b>F</b> winch plot<br>
+<b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>V</b> reel-in at constant force / speed &nbsp; <b>F</b> winch plot &nbsp; <b>E</b> power plot<br>
 <b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
 };
 if (PLANE) {
   HELP.easy = `<b>${PLANE_TEXT.short} · EASY</b> · attitude assist: you command the turn, it holds the angle of attack (lower on the reel-in)<br>
-<b>←/→</b> or <b>A/D</b> turn (as seen from the ground) &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>F</b> winch plot<br>
+<b>←/→</b> or <b>A/D</b> turn (as seen from the ground) &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>F</b> winch plot &nbsp; <b>E</b> power plot<br>
 <b>Tab</b> details &nbsp; <b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`;
   HELP.hard = `<b>${PLANE_TEXT.short} · HARD</b> · direct surfaces, no assist<br>
-<b>←/→</b> aileron &nbsp; <b>↑/↓</b> elevator trim (more / less angle of attack, stays) &nbsp; <b>Q/E</b> rudder &nbsp; hold <b>Space</b> reel in &nbsp; <b>W/S</b> more / less &nbsp; <b>F</b> winch plot<br>
+<b>←/→</b> aileron &nbsp; <b>↑/↓</b> elevator trim (more / less angle of attack, stays) &nbsp; <b>Q/E</b> rudder &nbsp; hold <b>Space</b> reel in &nbsp; <b>W/S</b> more / less &nbsp; <b>F</b> winch plot &nbsp; <b>E</b> power plot<br>
 <b>Tab</b> details &nbsp; <b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`;
 }
-HELP.auto = `<b>AUTOPILOT</b> · it flies AWETrim's optimal cycle (the ghost) on its own: path following after awes-dynamics, Easy's winch and depower<br>
-<b>←/→</b> take over the steering while held &nbsp; <b>F</b> winch plot &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost &nbsp; <b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu`;
+HELP.auto = `<b>AUTOPILOT</b> · it flies AWETrim's optimal cycle (the ghost) by itself: path following after awes-dynamics, the optimum's reel-in tension and depower<br>
+<b>←/→</b> take over the steering while held &nbsp; <b>F</b> winch plot &nbsp; <b>E</b> power plot &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost &nbsp; <b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>H</b> hide help &nbsp; <b>Esc</b> menu`;
 const MODE_TEXT = {
-  auto: "<b>Autopilot</b>: the kite flies AWETrim's optimal cycle at the wind (the ghost's path) by itself: gain-scheduled LQR path following on the tether sphere with curvature feedforward (awes-dynamics' V3 path-following controller), the course rate turned into steering through AWETrim's turn-rate law. The winch and the depower are Easy's; if the reel-out falls short of the optimum's length it flies another figure-eight. Starts in flight. <b>←/→</b> take over while held.",
+  auto: "<b>Autopilot</b>: the kite flies AWETrim's optimal cycle at the wind (the ghost's path) by itself: gain-scheduled LQR path following on the tether sphere with curvature feedforward (awes-dynamics' V3 path-following controller), the course rate turned into steering through AWETrim's turn-rate law. Reel-out: Easy's winch and depower, one figure-eight more or less to end near the optimum's reel-out length. Reel-in: the drum holds the optimum's tension along the path, the KCU its depower. Starts in flight. <b>←/→</b> take over while held.",
   easy: "<b>Easy</b>: the winch and the depower follow AWETrim's optimal cycle at the wind (reel-out on its force–speed line, reel-in at its tension). You steer, hold <b>Space</b> to reel in and release it to reel out.",
   hard: "<b>Hard</b>: the winch is automatic as in Easy (hold <b>Space</b> to reel in), the depower is yours (<b>↑/↓</b>): power up for the reel-out, depower for the reel-in, and depower when the drum nears its top speed. Overloads and overspeeds are strikes.",
 };
@@ -775,7 +776,7 @@ function drawWindProfile(wind) {
 // reel-out, so both fly from the same point; free flight starts on the ground.
 function startOpts(wind) {
   if (PLANE) return { windRef: wind, launch: true, headingUp: true };   // in flight, nose up (no ground launch)
-  if (runLength === 0 && mode !== "auto") return { windRef: wind, launch: true };
+  if (runLength === 0 && mode !== "auto") return { windRef: wind, launch: true };   // (the autopilot starts in flight)
   if (!GHOSTS.length) return { windRef: wind };
   const g = GHOSTS[ghostWindIndex(wind)], p = g.xyz.slice(0, 3), q = g.xyz.slice(3, 6);
   // the drum at the optimum's mean reel-out speed (its cycle starts with the drum nearly stopped)
@@ -978,6 +979,7 @@ function frame(now) {
   updateStreaks(paused ? 0 : elapsed);
   updateHud(o);
   updateWinchPlot(o);
+  updatePowerPlot(o);
   renderer.render(scene, camera);
 }
 
@@ -988,7 +990,7 @@ function frame(now) {
 // optimum's mean operating points (rings), and the drum's recent path with the
 // operating point now. F hides it, V switches the reel-in strategy.
 const plotEl = document.getElementById("winchplot");
-let plotOn = true;
+let plotOn = false;                                   // the winch plot: off by default (F)
 const PLOT_TRAIL_TIME = 20, PLOT_TRAIL_DT = 0.1;       // [s] path shown, [s] between its points
 const plotTrail = [];
 let plotTrailT = -Infinity;
@@ -1044,6 +1046,78 @@ function updateWinchPlot(o) {
     `<span style="color:${GREEN}">${out ? "▶ " : ""}reel-out curve ×${pump.scaleOut.toFixed(2)}</span> <span class="dim">(${sim.optimum ? "dashed: optimum; " : ""}holds ${(Fmin / 1000).toFixed(1)}–${(Fcap / 1000).toFixed(1)} kN)</span><br>` +
     `<span style="color:${BLUE}">${inn ? "▶ " : ""}reel-in: ${inTxt} ×${pump.scaleIn.toFixed(2)}</span> <span class="dim">(V: ${law.inMode === "speed" ? "force" : "speed"})</span><br>` +
     `<span class="dim">W/S: more / less (this phase)${sim.optimum ? " · rings: the optimum" : ""}</span>`;
+}
+
+// ---------------- power plot: instantaneous power over the pumping cycle ----------------
+// The drum's power now, over the time since the cycle started (physics.js
+// updateCycle: from one start of reel-out to the next). The trace grows through
+// the reel-out (green, generating) and the reel-in (blue, spending), a marker
+// at the switch, and starts over at the next reel-out; the previous cycle stays
+// behind it, faint. Lines: the cycle's net mean so far (solid) and AWETrim's
+// optimum at the wind (dashed). E hides it.
+const powerEl = document.getElementById("powerplot");
+let powerOn = true;
+const POWER_DT = 0.1;                                  // [s] between trace points
+let powerCur = [], powerPrev = [], powerRef = null, powerT0 = null, powerLastT = -Infinity;
+let powerInAt = null, powerPrevInAt = null, powerPrevMean = null;
+function updatePowerPlot(o) {
+  const cy = o.cycle;
+  const show = powerOn && !inMenu && !!cy;
+  powerEl.style.display = show ? "" : "none";
+  if (!show) return;
+  if (cy !== powerRef || o.t < powerLastT) {          // new flight
+    powerRef = cy; powerCur = []; powerPrev = []; powerT0 = null; powerLastT = -Infinity; powerInAt = powerPrevInAt = powerPrevMean = null;
+  }
+  const t0 = cy.open ? cy.tStart : null;
+  if (t0 !== powerT0) {                                // a cycle opened: the trace starts over
+    if (powerT0 !== null) {
+      powerPrev = powerCur; powerPrevInAt = powerInAt;
+      powerPrevMean = cy.last ? cy.last.power : null;
+    }
+    powerCur = []; powerInAt = null; powerT0 = t0;
+  }
+  const tc = o.t - (powerT0 ?? 0);
+  if (!paused && o.broken === null && o.t - powerLastT >= POWER_DT && powerT0 !== null) {
+    powerCur.push([tc, o.power]); powerLastT = o.t;
+    if (powerInAt === null && o.phase === "in" && !o.launching) powerInAt = tc;
+  }
+  const mean = powerT0 !== null && tc > 3 ? (o.energy - cy.eStart) / tc : null;
+  const Popt = optPower();
+  // scales: time to the longer of this and the last cycle; power over both traces
+  const tHi = Math.max(60, Math.ceil(Math.max(tc, powerPrev.length ? powerPrev[powerPrev.length - 1][0] : 0) / 20) * 20);
+  const ps = powerCur.concat(powerPrev).map((p) => p[1]);
+  let hi = Math.max(Popt ? 1.2 * Popt : 0, 1000, ...ps), lo = Math.min(0, ...ps);
+  const step = [1000, 2000, 5000, 10000, 20000, 50000, 1e5, 2e5, 5e5, 1e6].find((s) => (hi - lo) / s <= 6) || 2e6;
+  hi = Math.ceil(hi / step) * step; lo = Math.floor(lo / step) * step;
+  const W = 290, H = 160, L = 34, R = 8, Tp = 8, B = 20;
+  const X = (t) => (L + (W - L - R) * Math.min(t, tHi) / tHi).toFixed(1);
+  const Y = (p) => (H - B - (H - B - Tp) * (Math.min(Math.max(p, lo), hi) - lo) / (hi - lo)).toFixed(1);
+  const GREEN = "#5ccf7f", BLUE = "#5aa0ff";
+  let g = "";
+  for (let p = lo; p <= hi + 1e-6; p += step)
+    g += `<line x1="${L}" x2="${W - R}" y1="${Y(p)}" y2="${Y(p)}" stroke="#2c4862"/><text x="${L - 4}" y="${+Y(p) + 3}" text-anchor="end">${p / 1000}</text>`;
+  const tStep = tHi > 120 ? 40 : 20;
+  for (let t = 0; t <= tHi; t += tStep) g += `<text x="${X(t)}" y="${H - 6}" text-anchor="middle">${t}</text>`;
+  const line = (pts) => pts.map(([t, p]) => `${X(t)},${Y(p)}`).join(" ");
+  if (powerPrev.length > 1) g += `<polyline points="${line(powerPrev)}" fill="none" stroke="#fff" stroke-width="1" opacity="0.3"/>`;
+  // this cycle: filled to zero, green in the reel-out, blue from the switch
+  const area = (pts, col) => pts.length > 1
+    ? `<polygon points="${X(pts[0][0])},${Y(0)} ${line(pts)} ${X(pts[pts.length - 1][0])},${Y(0)}" fill="${col}" fill-opacity="0.25"/>` +
+      `<polyline points="${line(pts)}" fill="none" stroke="${col}" stroke-width="2"/>` : "";
+  const k = powerInAt === null ? powerCur.length : powerCur.findIndex((p) => p[0] >= powerInAt);
+  g += area(powerCur.slice(0, Math.max(k, 0) + 1), GREEN) + area(powerCur.slice(Math.max(k, 0)), BLUE);
+  if (powerInAt !== null) g += `<line x1="${X(powerInAt)}" x2="${X(powerInAt)}" y1="${Tp}" y2="${H - B}" stroke="${BLUE}" stroke-dasharray="2 2"/>`;
+  g += `<line x1="${L}" x2="${W - R}" y1="${Y(0)}" y2="${Y(0)}" stroke="#8ea4b6"/>`;
+  if (Popt) g += `<line x1="${L}" x2="${W - R}" y1="${Y(Popt)}" y2="${Y(Popt)}" stroke="#fff" stroke-dasharray="4 3" opacity="0.8"/>` +
+                 `<text x="${W - R - 2}" y="${+Y(Popt) - 3}" text-anchor="end" style="fill:#fff">optimum ${(Popt / 1000).toFixed(1)}</text>`;
+  if (mean !== null) g += `<line x1="${L}" x2="${W - R}" y1="${Y(mean)}" y2="${Y(mean)}" stroke="#ffd166" stroke-width="1.5"/>`;
+  if (powerCur.length) g += `<circle cx="${X(tc)}" cy="${Y(o.power)}" r="3.5" fill="#fff"/>`;
+  powerEl.innerHTML = `<b>Power</b> <span class="dim">[kW] over the cycle [s] · E hides</span><br><svg width="${W}" height="${H}">${g}</svg><br>` +
+    `now <b>${(o.power / 1000).toFixed(1)} kW</b> · <span style="color:#ffd166">cycle mean ${mean === null ? "—" : (mean / 1000).toFixed(2) + " kW"}</span>` +
+    `${mean !== null ? pctOpt(mean) : ""}<br>` +
+    `<span class="dim">${powerT0 === null ? "the first cycle opens in the reel-out · " : ""}${powerPrevMean !== null ? `last cycle ${(powerPrevMean / 1000).toFixed(2)} kW (faint) · ` : ""}<span style="color:${GREEN}">reel-out</span> / <span style="color:${BLUE}">reel-in</span></span>`;
+  // stack above the winch plot when it shows
+  powerEl.style.bottom = `${plotEl.style.display === "none" ? 96 : 96 + plotEl.offsetHeight + 8}px`;
 }
 
 // ---------------- HUD ----------------

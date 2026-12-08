@@ -1045,7 +1045,7 @@ const REINFLATE_TIME = 1.0;            // [s]
           this.vInt = this.vWinch;                        // a bumpless switch to force control
         } else {
           if (cmd.autoDepower) cmd.up = pc.upIn;
-          this.forceActive = (pc.forceReelIn ?? pc.forceMin) * pc.scaleIn;
+          this.forceActive = (pc.forceReelIn ?? pc.forceMin) * pc.scaleIn;   // forceReelIn: set from outside (the autopilot) or the aircraft's data, else F_min
           const err = (this.Tfilt - this.forceActive) / kF;
           // reel-in: brake and reel in only, never pay out. Above the set force
           // (just after the switch, while the kite depowers) the drum stops at

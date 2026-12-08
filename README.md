@@ -22,9 +22,11 @@ From a clone, `play.bat` serves `web/` locally and opens it (Python 3).
 - **Free flight**: launch from the ground and fly as long as you like, no score.
 
 **Modes**: the winch is automatic in both (the optimal cycle's force–speed line on the
-reel-out, its tension on the reel-in). Hold `Space` to reel in, release it to reel out. The winch plot (`F`) shows the reel-out
-curve (`W/S` scale it) against the optimum's and the reel-in setpoint: constant force
-or constant speed (`V`).
+reel-out, its tension on the reel-in). Hold `Space` to reel in, release it to reel out. The power plot (`E`) traces the drum's power over
+the cycle: the reel-out in green, the reel-in in blue, the previous cycle faint behind it,
+the cycle's net mean so far and the optimum. The winch plot (`F`, off at the start) shows
+the reel-out curve (`W/S` scale it) against the optimum's and the reel-in setpoint:
+constant force or constant speed (`V`).
 *Easy*: the depower is automatic too; you steer. *Hard*: the depower is yours (`↑/↓`):
 power up for the reel-out, depower for the reel-in. Chasing the optimum,
 the HUD shows the recommended tether span (the optimum's) and counts down to its ends.
@@ -32,6 +34,16 @@ The tether can be reeled in to nothing and out to its full length (415 m for the
 LEI-V3); paid out to the end, it runs off the drum and snaps there.
 
 Steer with `←/→` or `A/D`. `Tab` details, `C` camera, `Esc` menu, `H` help.
+
+**Autopilot** (menu, *Autopilot · watch*): the kite flies AWETrim's optimal cycle at the
+wind (the ghost's path) by itself, starting in flight; `←/→` take over while held. Ported
+from awes-dynamics' V3 path-following controller (`v3_path_following.py`): cross-track
+and course errors on the tether sphere, LQR gains scheduled on v_t/l, curvature
+feedforward; the course rate becomes steering through AWETrim's turn-rate law. Reel-out:
+Easy's winch and depower, with one figure-eight more or less so it ends near the
+optimum's reel-out length. Reel-in: the drum holds the optimum's tension along the path
+(at least its minimum reel-in force), the KCU its depower. AWESim's own choices (marked
+in `web/autopilot.js`): see the changelog, v1.3.0.
 
 **Tether break (training)**: `B` releases the weak link at the KCU, `Shift+B` ruptures
 the tether somewhere along its length (the kite carries the piece above the break).
@@ -89,17 +101,18 @@ validity, turn-rate law from tethered flight): qualitative too.
 
    This inlines the data, the code and three.js (`vendor/`) into `dist/awesim.html`.
 
-Debug URL options: `?mode=easy|hard&run=0|300&wind=8&warm=SECONDS&cam=0..3&model=rom|6dof&rigid=flown2019`;
+Debug URL options: `?mode=easy|hard|auto&run=0|300&wind=8&warm=SECONDS&cam=0..3&model=rom|6dof&rigid=flown2019`;
 `&brk=SECONDS` breaks the tether during the warm-up (the weak link; `-SECONDS`: a rupture).
 
 ## Tests
 
-Headless, plain Node.js (LTS, no npm packages): the scripts load `web/kites/v3.js` and
-`web/physics.js` into a `vm` context, as the browser runs them.
+Headless, plain Node.js (LTS, no npm packages): the scripts load `web/kites/v3.js`,
+`web/physics.js` and `web/autopilot.js` into a `vm` context, as the browser runs them.
 
     node tests/test_rigid6dof.mjs      # frames, quaternions, XPBD rigid-body link, pendulum, tether break
     node tests/check_coeffs6dof.mjs    # 6-DOF tables reproduce the file's check_points (1e-9)
     node tests/run_shared_cases.mjs    # shared cases with awes-dynamics (tests/shared_cases/)
+    node tests/test_autopilot.mjs      # LQR gains vs scipy, optimal-cycle flight at 8 m/s (6-DOF)
     node tests/bench_6dof.mjs          # time per 240 Hz step (target < 1 ms, budget 4.17 ms)
 
 `--data FILE` (or `AWESIM_KITE_DATA`) points them at another kite data file. Without
