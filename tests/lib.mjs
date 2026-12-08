@@ -22,7 +22,7 @@ export function kiteDataPath() {
 }
 
 // { KitePhysics, KITE_DATA } from a fresh vm context. seed: a deterministic
-// Math.random (the gusts), else the engine's.
+// Math.random, else the engine's (the physics draws no random numbers now).
 export function loadPhysics({ data = kiteDataPath(), seed = null } = {}) {
   const ctx = { console };
   vm.createContext(ctx);

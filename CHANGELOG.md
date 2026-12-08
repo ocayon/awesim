@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.2
+
+- **Gust model removed.** Until now the wind carried an undocumented gust term in
+  every mode: one Ornstein-Uhlenbeck speed (10 % of the 6 m reference wind, 3 s
+  correlation) added to the downwind wind everywhere at once, not based on any
+  data. The wind is now the steady profile only; a documented turbulence model will
+  replace it.
+
 ## v1.2.1
 
 - **Faster reel-in at constant force.** When the reel-in starts, the drum now stops at

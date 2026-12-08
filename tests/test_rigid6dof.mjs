@@ -118,7 +118,7 @@ function pendulum(T, substeps, iterations) {
 // --- KiteSim with the coefficient file: a short flight, heading up ---
 if (KITE_DATA && KITE_DATA.coeffs6dof) {
   const sim = new K.KiteSim(KITE_DATA, { model: "6dof", windRef: 8, tetherLength: 200, elevationDeg: 30, speed: 20, depower: 1.5, headingUp: true });
-  sim.cmd.turbulence = 0; sim.cmd.vWinch = 0;
+  sim.cmd.vWinch = 0;
   let ok = true;
   for (let k = 0; k < 10 * 240 && ok; k++) {
     sim.step(1 / 240);
@@ -144,7 +144,7 @@ if (KITE_DATA && KITE_DATA.coeffs6dof) {
 //     usAfter: steering from 8 s after the break on, the ground-track turn ---
 function breakFlight(seg, { tBreak = 10, cross = false, wind = 8, us = 0, usAfter = null } = {}) {
   const sim = new K.KiteSim(KITE_DATA, { model: "6dof", windRef: wind, tetherLength: 200, elevationDeg: 30, speed: 20, depower: 1.5, headingUp: !cross });
-  sim.cmd.turbulence = 0; sim.cmd.winchMode = "auto"; sim.startReelOut();
+  sim.cmd.winchMode = "auto"; sim.startReelOut();
   const rb = sim.rb, N = K.N_SEG, addBridle = rb.addBridleForce.bind(rb);
   let bridleDrag = 0;
   rb.addBridleForce = (F) => { bridleDrag++; addBridle(F); };
@@ -203,7 +203,7 @@ if (KITE_DATA && KITE_DATA.coeffs6dof) {
 if (KITE_DATA && KITE_DATA.coeffs6dof) {
   const fly = (autoDepower) => {
     const sim = new K.KiteSim(KITE_DATA, { model: "6dof", windRef: 8, tetherLength: 200, elevationDeg: 30, speed: 20, depower: 1.5, headingUp: true });
-    sim.cmd.turbulence = 0; sim.cmd.winchMode = "auto"; sim.cmd.autoDepower = autoDepower; sim.cmd.up = 1.7;
+    sim.cmd.winchMode = "auto"; sim.cmd.autoDepower = autoDepower; sim.cmd.up = 1.7;
     sim.startReelOut();
     const ups = [sim.cmd.up];
     let finite = true, vMax = -Infinity;
@@ -229,7 +229,7 @@ if (KITE_DATA && KITE_DATA.coeffs6dof) {
 //     speed (x scaleIn); the winch law's reel-out curve is the one the drum follows ---
 if (KITE_DATA && KITE_DATA.coeffs6dof) {
   const sim = new K.KiteSim(KITE_DATA, { model: "6dof", windRef: 8, tetherLength: 250, elevationDeg: 50, speed: 15, depower: 2.6, headingUp: true });
-  sim.cmd.turbulence = 0; sim.cmd.winchMode = "auto"; sim.cmd.pump.autoSwitch = false;
+  sim.cmd.winchMode = "auto"; sim.cmd.pump.autoSwitch = false;
   sim.cmd.pump.inMode = "speed"; sim.cmd.pump.scaleIn = 1.1;
   sim.startReelOut(); sim.setPhase("in");
   for (let k = 0; k < 8 * 240 && !sim.crashed; k++) sim.step(1 / 240);
@@ -251,7 +251,7 @@ if (KITE_DATA && KITE_DATA.coeffs6dof) {
   const out = new K.KiteSim(KITE_DATA, { model: "6dof", windRef: 10, tetherLength: Lmax - 15, elevationDeg: 30, speed: 20, depower: 1.5, headingUp: true });
   // a set reel-out speed (heading up, the force curve would stop the drum at the zenith);
   // the auto winch only to trip the drum after the snap
-  out.cmd.turbulence = 0; out.cmd.winchMode = "speed"; out.cmd.vWinch = 2;
+  out.cmd.winchMode = "speed"; out.cmd.vWinch = 2;
   let Lpeak = 0;
   for (let k = 0; k < 40 * 240 && !out.crashed && out.broken === null; k++) { out.step(1 / 240); Lpeak = Math.max(Lpeak, out.L); }
   out.cmd.winchMode = "auto";
@@ -262,7 +262,7 @@ if (KITE_DATA && KITE_DATA.coeffs6dof) {
   check(out.tripped && Math.abs(out.vWinch) < 0.05, "6dof max length: the drum did not trip");
 
   const inn = new K.KiteSim(KITE_DATA, { model: "6dof", windRef: 8, tetherLength: 60, elevationDeg: 60, speed: 10, depower: 2.6, headingUp: true });
-  inn.cmd.turbulence = 0; inn.cmd.winchMode = "auto"; inn.cmd.pump.autoSwitch = false; inn.startReelOut(); inn.setPhase("in");
+  inn.cmd.winchMode = "auto"; inn.cmd.pump.autoSwitch = false; inn.startReelOut(); inn.setPhase("in");
   let Lmin2 = Infinity, finite = true;
   for (let k = 0; k < 60 * 240 && !inn.crashed; k++) {
     inn.step(1 / 240); Lmin2 = Math.min(Lmin2, inn.L);

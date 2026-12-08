@@ -556,7 +556,7 @@ const HELP = {
 };
 const MODE_TEXT = {
   easy: "<b>Easy</b>: the winch and the depower follow AWETrim's optimal cycle at the wind (reel-out on its force–speed line, reel-in at its tension). You steer, hold <b>Space</b> to reel in and release it to reel out.",
-  hard: "<b>Hard</b>: the winch is automatic as in Easy (hold <b>Space</b> to reel in), the depower is yours (<b>↑/↓</b>): power up for the reel-out, depower for the reel-in, and depower in gusts to keep the drum below its top speed. Overloads and overspeeds are strikes.",
+  hard: "<b>Hard</b>: the winch is automatic as in Easy (hold <b>Space</b> to reel in), the depower is yours (<b>↑/↓</b>): power up for the reel-out, depower for the reel-in, and depower when the drum nears its top speed. Overloads and overspeeds are strikes.",
 };
 function selectMode(m) {
   mode = m;

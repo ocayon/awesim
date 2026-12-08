@@ -687,7 +687,6 @@ const REINFLATE_TIME = 1.0;            // [s]
       this.phase = "out";                             // pumping phase (auto winch)
       this.cycle = { phase: null, open: false, tStart: 0, eStart: 0, Lstart: 0, Lpeak: 0, eOut: 0, eIn: 0,
         last: null, count: 0, closed: 0, energyValid: 0, validTime: 0, bestPower: 0 };
-      this.gust = 0;
       // tether break: the cut segment, per-segment rest lengths from then on,
       // the drum trip, the touchdown
       this.broken = null; this.lens = null; this.tBreak = 0; this.tripped = false; this.breakCause = null;
@@ -826,7 +825,8 @@ const REINFLATE_TIME = 1.0;            // [s]
       }
     }
 
-    wind(z) { return [windSpeed(this.cmd.windRef, z) + this.gust, 0, 0]; }
+    // steady wind along x, the profile only (no turbulence model for now)
+    wind(z) { return [windSpeed(this.cmd.windRef, z), 0, 0]; }
 
     // one step of dt [s]: kite forces once, then the kite + tether on substeps
     step(dt) {
@@ -934,9 +934,6 @@ const REINFLATE_TIME = 1.0;            // [s]
       }
       const vel = this.v[N_SEG];
       const rho = airDensity(z);
-      // gusts: Ornstein-Uhlenbeck, ~10 % turbulence, 3 s correlation
-      const sigma = (cmd.turbulence ?? 0.1) * cmd.windRef, tauG = 3;
-      this.gust += -this.gust / tauG * dt + sigma * Math.sqrt(2 * dt / tauG) * gaussian();
       const vw = this.wind(z);
       const va = sub(vw, vel);
       const vaN = Math.max(norm(va), 0.1);
@@ -1161,9 +1158,6 @@ const REINFLATE_TIME = 1.0;            // [s]
       // (no launch speed push, unlike the ROM: the kite rests on the grass and
       // is towed up -- simulateTether, step -- which keeps the lines loaded; a
       // forced climb outran its own lift and slackened them)
-      // gusts: Ornstein-Uhlenbeck, ~10 % turbulence, 3 s correlation (as the ROM)
-      const sigma = (cmd.turbulence ?? 0.1) * cmd.windRef, tauG = 3;
-      this.gust += -this.gust / tauG * dt + sigma * Math.sqrt(2 * dt / tauG) * gaussian();
       const info = this.info6 = rb.loads(this.env6dof());
       const FaW = mat3vec(R, info.Faero);
 
@@ -1367,14 +1361,6 @@ const REINFLATE_TIME = 1.0;            // [s]
     }
   }
 
-  let spare = null;
-  function gaussian() {
-    if (spare !== null) { const s = spare; spare = null; return s; }
-    let u, v, s;
-    do { u = Math.random() * 2 - 1; v = Math.random() * 2 - 1; s = u * u + v * v; } while (s >= 1 || s === 0);
-    const f = Math.sqrt(-2 * Math.log(s) / s);
-    spare = v * f; return u * f;
-  }
 
   globalThis.KitePhysics = { interp, KiteSim, makeRom, windSpeed, airDensity, N_SEG, vec: { add, sub, mul, dot, cross, norm, unit },
     makeCoeffs6dof, RigidKite, AD_TO_WORLD, SUBSTEPS, ITERATIONS,

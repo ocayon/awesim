@@ -26,7 +26,7 @@ reel-out, its tension on the reel-in). Hold `Space` to reel in, release it to re
 curve (`W/S` scale it) against the optimum's and the reel-in setpoint: constant force
 or constant speed (`V`).
 *Easy*: the depower is automatic too; you steer. *Hard*: the depower is yours (`↑/↓`):
-power up for the reel-out, depower for the reel-in and in gusts. Chasing the optimum,
+power up for the reel-out, depower for the reel-in. Chasing the optimum,
 the HUD shows the recommended tether span (the optimum's) and counts down to its ends.
 The tether can be reeled in to nothing and out to its full length (415 m for the
 LEI-V3); paid out to the end, it runs off the drum and snaps there.
