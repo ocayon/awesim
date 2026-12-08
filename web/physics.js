@@ -21,6 +21,8 @@
 // airflow lined up with h; when the lift cannot (low tension at the window
 // edge, falling back), sideslip builds up. Past a sideslip limit, too little
 // airspeed or a front collapse, the kite COLLAPSES: no lift, tumbling drag, no steering. It falls; no recovery.
+// (6-DOF: only a front collapse or no airspeed collapses it; it falls KCU first,
+// drag at the canopy, and re-inflates once the flow comes from the front again.)
 //
 // Per step:
 //  * apparent wind v_a = v_w(z) - v_kite; ROM C_L, C_D at (alpha, u_p, u_s);
@@ -123,6 +125,14 @@
   const COLLAPSE_CLAMP_TIME = 0.25;       // [s] 6dof: below the alpha grid / lift lost this long: front collapse
   const SIDESLIP_BLEND = 10 * Math.PI / 180;         // [rad] 6dof: past the beta grid, tables -> tumbling drag over this
 const DEEP_STALL_BLEND = 10 * Math.PI / 180;       // [rad] 6dof: past the top of the alpha grid, tables -> flat plate over this
+// 6dof front collapse: the canopy's normal load reversed -- its aerodynamic force pushing it
+// onto the bridle (body C_Z above this, FRD: C_Z < 0 pulls on the bridle) for COLLAPSE_CLAMP_TIME;
+// the tubes and bridle ride out a brief, slight reversal (a modelling margin, tune here)
+const FRONT_COLLAPSE_CZ = 0.05;
+// 6dof re-inflation after a collapse: the flow from the front again, the wing's own alpha
+// in this range [rad], with airspeed (tethered: some tension) for REINFLATE_TIME
+const REINFLATE_ALPHA = [-2 * Math.PI / 180, 12 * Math.PI / 180];
+const REINFLATE_TIME = 1.0;            // [s]
   const COLLAPSE_GRID_MARGIN = 10 * Math.PI / 180;   // [rad] 6dof: the free kite this far below the alpha grid: front collapse at once
   // Tether break (training): one segment's constraint is removed. The kite
   // flies on with the piece above the break (none for the weak link at the
@@ -396,6 +406,11 @@ const DEEP_STALL_BLEND = 10 * Math.PI / 180;       // [rad] 6dof: past the top o
       this.rB = mul(cg, -1);                 // CoM -> bridle point (body); the file's origin
       this.rRef = sub(mref, cg);             // CoM -> moment reference point
       this.rAng = sub(aref, cg);             // CoM -> angle reference point
+      // CoM -> the canopy (the wing nodes' centroid, the added-mass point): a
+      // collapsed canopy's drag acts there, above the CoM, so the kite falls
+      // KCU first (shuttlecock); without it, at the CoM (no moment)
+      const canopy = (rb.added_mass || {}).point_body;
+      this.rCanopy = Array.isArray(canopy) ? sub(canopy, cg) : [0, 0, 0];
       const kcu = rb.kcu_drag || {};
       this.cdaAxial = kcu.cd_area_axial || 0;
       this.cdaBroadside = kcu.cd_area_broadside || 0;
@@ -446,7 +461,14 @@ const DEEP_STALL_BLEND = 10 * Math.PI / 180;       // [rad] 6dof: past the top o
       const Mdamp = mul([this.b * ph, this.c * qh, this.b * rh], qS * CD_COLLAPSED_6DOF_DAMPING);
       let Faero, Maero;
       if (env.collapsed) {
-        Faero = Fdrag; Maero = Mdamp;
+        // collapsed canopy: no lift, its tumbling drag at the canopy (from the
+        // air velocity there) plus rate damping; the KCU's weight and the
+        // tether hang below, so it falls KCU first
+        const pC = add(this.p, mat3vec(R, this.rCanopy));
+        const vabC = mat3Tvec(R, sub(add(this.v, mat3vec(R, cross(om, this.rCanopy))), env.wind(pC)));
+        const vaC = norm(vabC);
+        const FdragC = mul(vabC, -0.5 * env.rho * this.S * CD_COLLAPSED * vaC);
+        Faero = FdragC; Maero = add(Mdamp, cross(this.rCanopy, FdragC));
       } else {
         Faero = mul(ev.CF, qS);
         Maero = add([qS * this.b * ev.CM[0], qS * this.c * ev.CM[1], qS * this.b * ev.CM[2]], cross(this.rRef, Faero));
@@ -1083,15 +1105,16 @@ const DEEP_STALL_BLEND = 10 * Math.PI / 180;       // [rad] 6dof: past the top o
       this.alphaLowTime = info.alpha < ax.alpha[0] ? (this.alphaLowTime || 0) + dt : 0;
       this.alphaHighTime = info.alpha > ax.alpha[na - 1] ? (this.alphaHighTime || 0) + dt : 0;
       this.betaOutTime = info.beta < ax.beta[0] || info.beta > ax.beta[nb - 1] ? (this.betaOutTime || 0) + dt : 0;
-      // front collapse also when the canopy loses its lift: the lift
-      // coefficient in the symmetry plane, C_L = C_X sin(alpha) - C_Z cos(alpha)
-      // (body FRD), below zero for COLLAPSE_CLAMP_TIME
-      const CLsym = info.CF ? info.CF[0] * Math.sin(info.alpha) - info.CF[2] * Math.cos(info.alpha) : 1;
+      // front collapse also when the canopy's normal load reverses: its
+      // aerodynamic force pushes it onto the bridle (body C_Z > FRONT_COLLAPSE_CZ,
+      // FRD) for COLLAPSE_CLAMP_TIME, the bridle unloads and the leading edge folds
       // (inside the beta grid and below the top of the alpha grid only: past
-      // them the tables are held at the edge and blended into drag, and their
-      // lift says nothing)
-      this.negLiftTime = CLsym < 0 && this.betaOutTime === 0 && this.alphaHighTime === 0
+      // them the tables are held at the edge and blended, and say nothing)
+      const loadReversed = info.CF ? info.CF[2] > FRONT_COLLAPSE_CZ : false;
+      this.negLiftTime = loadReversed && this.betaOutTime === 0 && this.alphaHighTime === 0
         ? (this.negLiftTime || 0) + dt : 0;
+      const wa0 = (d.coeffs6dof.reference || {}).wing_alpha;
+      const alphaWingNow = wa0 ? info.alpha - interpClamped(wa0.u_p, wa0.offset, this.up) : info.alpha;
       if (!this.collapsed && !this.launching) {
         // the immediate collapse COLLAPSE_GRID_MARGIN below the alpha grid
         // only for the free kite after a break; tethered, a short dip is ridden out
@@ -1106,8 +1129,19 @@ const DEEP_STALL_BLEND = 10 * Math.PI / 180;       // [rad] 6dof: past the top o
         const reason =
           this.lowAirspeedTime > VA_MIN_TIME ? "no airspeed" :
           this.alphaLowTime > COLLAPSE_CLAMP_TIME || farAlphaLow ? "front collapse (alpha too low)" :
-          this.negLiftTime > COLLAPSE_CLAMP_TIME ? "front collapse (negative lift)" : "";
-        if (reason) { this.collapsed = true; this.collapseReason = reason; }
+          this.negLiftTime > COLLAPSE_CLAMP_TIME ? "front collapse (canopy load reversed)" : "";
+        if (reason) { this.collapsed = true; this.collapseReason = reason; this.reinflateTime = 0; }
+      } else if (this.collapsed && !this.crashed) {
+        // re-inflation: an LEI canopy refills once the flow comes from the front
+        // again -- the wing's own alpha back in REINFLATE_ALPHA, with airspeed
+        // (tethered: the bridle loaded) -- for REINFLATE_TIME; the tables take over
+        const ok = alphaWingNow > REINFLATE_ALPHA[0] && alphaWingNow < REINFLATE_ALPHA[1]
+          && info.va > VA_MIN + 2 && (this.broken !== null || this.T > SLACK_TENSION);
+        this.reinflateTime = ok ? (this.reinflateTime || 0) + dt : 0;
+        if (this.reinflateTime > REINFLATE_TIME) {
+          this.collapsed = false; this.collapseReason = ""; this.reinflated = (this.reinflated || 0) + 1;
+          this.reinflateTime = 0; this.alphaLowTime = 0; this.negLiftTime = 0; this.lowAirspeedTime = 0;
+        }
       }
 
       // --- outputs (the ROM's fields, plus q, omega and the clamp flags) ---
@@ -1141,7 +1175,8 @@ const DEEP_STALL_BLEND = 10 * Math.PI / 180;       // [rad] 6dof: past the top o
         saturated: false, crashed: this.crashed, collapsed: this.collapsed, collapseReason: this.collapseReason,
         betaDeg: info.beta * 180 / Math.PI, sag: this.L - rN,
         sideslip: this.betaOutTime > 0,                   // past the beta grid (tethered: warning only)
-        deepStall: this.alphaHighTime > 0,                // past the top of the alpha grid (tethered: warning only)
+        deepStall: this.alphaHighTime > 0,                // past the top of the alpha grid (warning only)
+        reinflated: this.reinflated || 0,                 // collapses recovered so far
         alphaValid: info.alpha >= aBox[0] && info.alpha <= aBox[1],
         alphaWingDeg: alphaWing * 180 / Math.PI,
         stalled: alphaWing > d.rom.params.angle_of_attack_stall,

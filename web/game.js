@@ -909,7 +909,8 @@ KCU speed    ×${sim.cmd.rateScale}`;
       : o.collapsed ? `drum stopped · kite collapsed (${o.collapseReason})`
       : `drum stopped · steer the kite down clear of people${easy ? " (↑/↓ power / depower)" : ""}`) + ` · ${where}`;
   }
-  else if (o.collapsed) msg = `<span class="bad">KITE COLLAPSED</span> — ${o.collapseReason}`;
+  else if (o.collapsed) msg = `<span class="bad">KITE COLLAPSED</span> — ${o.collapseReason}` +
+    (o.model === "6dof" ? " · it re-inflates if the flow comes from the front again" : "");
   else if (o.launching) msg = easy ? "LAUNCHING — reel-out starts by itself" : `LAUNCHING (depowered) — power up with ↑ once airborne`;
   else if (easy && o.phase === "out" && o.L > Lmax - 40) msg = `<span class="warn">tether ${o.L > Lmax - 1 ? "fully" : "almost fully"} out</span> — press Space to reel in`;
   else if (easy && o.phase === "in" && o.L < 120) msg = `tether short — press Space to reel out`;
