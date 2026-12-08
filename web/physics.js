@@ -116,6 +116,7 @@
   const START_HOLD_TIME = 1.5;            // [s] in-flight start: reel speed held while the tether settles
   const TETHER_MIN = 20;                  // [m] the drum stops reeling in here
   const LAUNCH_TETHER = 100;              // [m] tether out at launch
+const LAUNCH_TE_CLEARANCE = 0.0;        // [m] 6dof launch: the canopy's trailing edge on the grass
   const LAUNCH_HEIGHT = 2;                // [m] KCU height at launch
   const LAUNCH_PULL_SPEED = -2;           // [m/s] the winch pulls the kite off the ground ...
   const LAUNCH_PULL_TIME = 1.5;           // [s] ... for this long
@@ -1007,10 +1008,11 @@ const REINFLATE_TIME = 1.0;            // [s]
       if ((this.L >= d.tether.length_max && this.vWinch > 0) || (this.L <= Lmin && this.vWinch < 0)) { this.vWinch = 0; this.vInt = 0; }
       if (this.broken !== null && this.winchStopTime === null && Math.abs(this.vWinch) < 0.05) this.winchStopTime = this.t - this.tBreak;
     }
-    // The kite (bridle point) below 1.5 m ends the flight; after a break,
-    // where and how it came down (airspeed: the model's).
+    // The kite (bridle point) below 1.5 m ends the flight (while launching,
+    // resting on the grass, only below 0.2 m); after a break, where and how it
+    // came down (airspeed: the model's).
     checkTouchdown(airspeed) {
-      if (this.pos[2] < 1.5) {
+      if (this.pos[2] < (this.launching ? 0.2 : 1.5)) {
         this.crashed = true;
         if (this.broken !== null) {
           const vk = this.v[N_SEG];
@@ -1036,14 +1038,10 @@ const REINFLATE_TIME = 1.0;            // [s]
     // gravity, KCU drag; the nearest stable one), omega = 0.
     reset6dof(pos, vKite) {
       const rb = this.rb, er = unit(pos);
-      // in flight: the wing's up axis along the tether, the nose on the heading.
-      // Launch: the canopy standing above the KCU (KCU at LAUNCH_HEIGHT, the wing
-      // ~12 m up), its chord into the wind (nose toward the ground station), the
-      // tether unloaded; not lying on the grass with its up axis along the
-      // (horizontal) tether
-      let zb, xb;
-      if (this.launching) { zb = [0, 0, -1]; xb = unit(perp(mul(er, -1), zb)); }
-      else { zb = mul(er, -1); xb = unit(perp(this.h, er)); }
+      // the wing's up axis along the tether, the nose on the heading (at launch:
+      // up -- the leading edge up, the trailing edge to the ground, at the
+      // window's centre; lowered below onto the grass)
+      const zb = mul(er, -1), xb = unit(perp(this.h, er));
       const yb = cross(zb, xb);
       const R0 = [xb[0], yb[0], zb[0], xb[1], yb[1], zb[1], xb[2], yb[2], zb[2]];
       const place = (th) => {
@@ -1067,8 +1065,19 @@ const REINFLATE_TIME = 1.0;            // [s]
         a = b; Ma = Mb;
       }
       place(best ?? 0);
+      if (this.launching) {
+        // on the ground: the whole kite lowered (or raised) until the trailing
+        // edge of the canopy is LAUNCH_TE_CLEARANCE above the grass; the tether
+        // straight from the drum to the bridle point, unloaded
+        const R = rb.R(), te = sub(this.rb.rCanopy, [0.5 * rb.c, 0, 0]);      // canopy centre -> trailing edge
+        const zTE = rb.p[2] + mat3vec(R, te)[2];
+        rb.p = add(rb.p, [0, 0, LAUNCH_TE_CLEARANCE - zTE]);
+        const bp = rb.bridlePoint();
+        this.L = norm(bp);
+        for (let i = 0; i <= N_SEG; i++) { this.x[i] = mul(bp, i / N_SEG); this.v[i] = [0, 0, 0]; }
+        this.T = 0; this.Tground = 0; this.Tfilt = 0; this.Ftether = [0, 0, 0];
+      }
       this.x[N_SEG] = rb.bridlePoint(); this.v[N_SEG] = rb.bridleVelocity();
-      if (this.launching) { this.T = 0; this.Tground = 0; this.Tfilt = 0; this.Ftether = [0, 0, 0]; }
       this.alphaLowTime = 0; this.alphaHighTime = 0; this.betaOutTime = 0; this.lowAirspeedTime = 0;
       this.info6 = rb.loads(this.env6dof());
     }
