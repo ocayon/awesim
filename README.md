@@ -123,6 +123,19 @@ push (`.github/workflows/tests.yml`).
 
 See [CHANGELOG.md](CHANGELOG.md).
 
+## License
+
+Technische Universiteit Delft hereby disclaims all copyright interest in the program “AWESim” (a real-time simulator of pumping Airborne Wind Energy kites) written by the Author(s).
+
+Prof. H.G.C. (Henri) Werij, Dean of Aerospace Engineering
+
+Copyright © 2026 Oriol Cayon, Delft University of Technology.
+
+Licensed under the **MIT License**: you may use, copy, modify, merge, publish,
+distribute, sublicense and sell copies, provided the copyright notice and the
+permission notice are included; the software is provided "as is", without warranty.
+See the [`LICENSE`](LICENSE) file for the full text.
+
 ## Third-party
 
 three.js r170 (`vendor/three-0.170.0`), MIT licence, (c) the three.js authors.
