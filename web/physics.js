@@ -1036,7 +1036,15 @@ const REINFLATE_TIME = 1.0;            // [s]
     // gravity, KCU drag; the nearest stable one), omega = 0.
     reset6dof(pos, vKite) {
       const rb = this.rb, er = unit(pos);
-      const zb = mul(er, -1), xb = unit(perp(this.h, er)), yb = cross(zb, xb);
+      // in flight: the wing's up axis along the tether, the nose on the heading.
+      // Launch: the canopy standing above the KCU (KCU at LAUNCH_HEIGHT, the wing
+      // ~12 m up), its chord into the wind (nose toward the ground station), the
+      // tether unloaded; not lying on the grass with its up axis along the
+      // (horizontal) tether
+      let zb, xb;
+      if (this.launching) { zb = [0, 0, -1]; xb = unit(perp(mul(er, -1), zb)); }
+      else { zb = mul(er, -1); xb = unit(perp(this.h, er)); }
+      const yb = cross(zb, xb);
       const R0 = [xb[0], yb[0], zb[0], xb[1], yb[1], zb[1], xb[2], yb[2], zb[2]];
       const place = (th) => {
         const c = Math.cos(th), s = Math.sin(th);
@@ -1060,6 +1068,7 @@ const REINFLATE_TIME = 1.0;            // [s]
       }
       place(best ?? 0);
       this.x[N_SEG] = rb.bridlePoint(); this.v[N_SEG] = rb.bridleVelocity();
+      if (this.launching) { this.T = 0; this.Tground = 0; this.Tfilt = 0; this.Ftether = [0, 0, 0]; }
       this.alphaLowTime = 0; this.alphaHighTime = 0; this.betaOutTime = 0; this.lowAirspeedTime = 0;
       this.info6 = rb.loads(this.env6dof());
     }
@@ -1070,8 +1079,9 @@ const REINFLATE_TIME = 1.0;            // [s]
       const d = this.data, cmd = this.cmd, rb = this.rb, co = this.coeffs6;
       const R = rb.R();
       if (this.launching) {
-        // near the ground the kite moves along its heading at least this fast (as the ROM)
-        const et0 = [-R[2], -R[5], -R[8]], hL = unit(perp([R[0], R[3], R[6]], et0));
+        // near the ground the kite climbs up the window at least this fast (as the
+        // ROM, whose heading is up at launch): along the sphere's up direction
+        const erB = unit(rb.bridlePoint()), hL = unit(perp([0, 0, 1], erB));
         const vMin = LAUNCH_SPEED_FACTOR * windSpeed(cmd.windRef, Math.max(rb.p[2], 1)) + 1;
         const vAlong = dot(rb.v, hL);
         if (vAlong < vMin) rb.v = add(rb.v, mul(hL, vMin - vAlong));
