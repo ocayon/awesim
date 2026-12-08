@@ -20,6 +20,9 @@
 - The V3 autopilot (v1.3.0) and the power plot (v1.2.3) are merged from main; the
   autopilot is for the V3 only.
 - Tests and tools point at `web/kites/v3.js`.
+- `docs/methods.md`: every model traced to its source (paper, repository, file), with
+  what AWESim estimated or invented on top; the autopilot's method written out in full
+  (its awes-dynamics source is not public). Linked from the README.
 
 ## v1.3.0
 

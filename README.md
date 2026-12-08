@@ -3,6 +3,9 @@
 A real-time, playable simulator of the TU Delft LEI-V3 pumping kite: a rigid-body
 kite with forces and moments identified by AWETrim from its aerostructural model, or
 AWETrim's reduced-order model (ROM).
+Two rigid-wing aircraft can be flown too (experimental): the Ampyx AP2 (Malz et al.
+2019 reference model, `?kite=ap2`) and MegAWES (TU Delft's 3 MW reference aircraft,
+`?kite=megawes`), picked on the start screen.
 
 ## Play
 
@@ -68,6 +71,9 @@ validity, turn-rate law from tethered flight): qualitative too.
   polynomials, depower and steering laws, turn-rate law) on a point mass (wing + KCU)
   with the wing's attitude as a bridle pendulum (KCU inertia included); stall and loss
   of tension end the flight.
+- **Rigid wings (experimental)**: the AP2 on Malz et al. 2019's polynomial
+  aerodynamics, MegAWES on its own aerodynamic model and tables, each with an attitude
+  assist in Easy (AWESim's) or the control surfaces direct in Hard.
 - **Tether**: a dynamic lumped-mass tether (XPBD), sagging and going slack, with
   friction where it lies on the grass; it can break (weak link or rupture).
 - **Ground station**: a speed-controlled drum, torque-limited at the 8.4 kN tether
@@ -78,6 +84,12 @@ validity, turn-rate law from tethered flight): qualitative too.
   interpolated over depower and steering.
 - **Optimum**: AWETrim's quasi-steady full-cycle trajectory optimisation, free
   reeling speed, 4–12 m/s. The game is dynamic, so the optimum is a ceiling.
+
+**Methods and sources**: [`docs/methods.md`](docs/methods.md) traces every model to its
+source (paper, repository, file) and lists what AWESim estimated or invented on top:
+the kites' aerodynamics, the tether, the ground station, the wind, the optimum, the
+autopilot (written out in full, as its awes-dynamics source is not public) and the
+rigid wings' attitude assist.
 
 ## Build
 
