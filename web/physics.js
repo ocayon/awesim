@@ -120,10 +120,10 @@
   const LAUNCH_SPEED_FACTOR = 0.6;        // minimum speed near the ground: x local wind, + 1 m/s
   const LAUNCH_CLEAR = 12;                // [m] the launch ends above this height ...
   const LAUNCH_MAX_TIME = 10;             // [s] ... or after this long
-  const COLLAPSE_CLAMP_TIME = 0.25;       // [s] 6dof: alpha / beta past the coefficient grids this long: collapse
+  const COLLAPSE_CLAMP_TIME = 0.25;       // [s] 6dof: below the alpha grid / lift lost this long: front collapse
   const SIDESLIP_BLEND = 10 * Math.PI / 180;         // [rad] 6dof: past the beta grid, tables -> tumbling drag over this
 const DEEP_STALL_BLEND = 10 * Math.PI / 180;       // [rad] 6dof: past the top of the alpha grid, tables -> flat plate over this
-  const COLLAPSE_GRID_MARGIN = 10 * Math.PI / 180;   // [rad] 6dof: ... or this far past them: collapse at once
+  const COLLAPSE_GRID_MARGIN = 10 * Math.PI / 180;   // [rad] 6dof: the free kite this far below the alpha grid: front collapse at once
   // Tether break (training): one segment's constraint is removed. The kite
   // flies on with the piece above the break (none for the weak link at the
   // KCU), the drum keeps the piece below. The free kite is the slack-tether
@@ -1070,16 +1070,13 @@ const DEEP_STALL_BLEND = 10 * Math.PI / 180;       // [rad] 6dof: past the top o
       this.updateCycle(power, dt);
       this.checkTouchdown(info.va);
 
-      // --- loss of flight: slack, airspeed, and the tables' edges. Outside the
-      //     grids the tables clamp and flag; below the alpha grid (front
-      //     collapse), above it (deep stall) or past the beta grid (sideslip)
-      //     for COLLAPSE_CLAMP_TIME the kite collapses. u_p, u_s, v_a outside:
-      //     flagged only; more than COLLAPSE_GRID_MARGIN past alpha's or
-      //     beta's grid, at once. Far outside, the body-axis coefficients held
-      //     at the grid's edge can push the kite along its airflow (negative
-      //     drag) and pitch or yaw it ever faster: the flight runs away within
-      //     a few steps. A kite flying free after a break gets there (it
-      //     pitches up into a deep stall, or yaws out into sideslip).
+      // --- loss of flight: airspeed and the front collapse. Below the alpha
+      //     grid (or the canopy's lift lost) for COLLAPSE_CLAMP_TIME the kite
+      //     collapses; the free kite after a break also at once more than
+      //     COLLAPSE_GRID_MARGIN below it. Above the alpha grid (deep stall) and
+      //     past the beta grid (sideslip): warnings only, the loads continue as
+      //     a flat plate / blend into drag (RigidKite.loads), nothing runs away.
+      //     u_p, u_s, v_a outside the grids: clamped and flagged only.
       const ax = co.axis, nb = ax.beta.length, na = ax.alpha.length, gm = COLLAPSE_GRID_MARGIN;
       this.slackTime = this.T > SLACK_TENSION ? 0 : this.slackTime + dt;
       this.lowAirspeedTime = info.va < VA_MIN ? (this.lowAirspeedTime || 0) + dt : 0;
@@ -1096,23 +1093,20 @@ const DEEP_STALL_BLEND = 10 * Math.PI / 180;       // [rad] 6dof: past the top o
       this.negLiftTime = CLsym < 0 && this.betaOutTime === 0 && this.alphaHighTime === 0
         ? (this.negLiftTime || 0) + dt : 0;
       if (!this.collapsed && !this.launching) {
-        // the immediate collapse COLLAPSE_GRID_MARGIN past the grids only for
-        // the free kite after a break (it runs away within a few steps
-        // there); tethered, a short skid past the grid is ridden out
+        // the immediate collapse COLLAPSE_GRID_MARGIN below the alpha grid
+        // only for the free kite after a break; tethered, a short dip is ridden out
         const free = this.broken !== null;
-        const farBeta = free && (info.beta < ax.beta[0] - gm || info.beta > ax.beta[nb - 1] + gm);
         const farAlphaLow = free && info.alpha < ax.alpha[0] - gm;
-        const farAlphaHigh = free && info.alpha > ax.alpha[na - 1] + gm;
         // sideslip past the beta grid and a deep (back) stall past the top of
-        // the alpha grid: tethered only warnings (out.sideslip, out.deepStall),
-        // the kite can recover; the free kite after a break collapses. Only a
-        // front collapse ends a tethered flight.
+        // the alpha grid are warnings only (out.sideslip, out.deepStall), free
+        // kite included: past the grids the loads blend into drag (sideslip) or
+        // continue as a flat plate (deep stall), so nothing runs away, and the
+        // kite can recover. A kite collapses only on a front collapse (alpha
+        // below the grid, or the canopy's lift lost) or with no airspeed.
         const reason =
-          (free && this.betaOutTime > COLLAPSE_CLAMP_TIME) || farBeta ? "flew out of the window (sideslip)" :
           this.lowAirspeedTime > VA_MIN_TIME ? "no airspeed" :
           this.alphaLowTime > COLLAPSE_CLAMP_TIME || farAlphaLow ? "front collapse (alpha too low)" :
-          this.negLiftTime > COLLAPSE_CLAMP_TIME ? "front collapse (negative lift)" :
-          (free && this.alphaHighTime > COLLAPSE_CLAMP_TIME) || farAlphaHigh ? "deep stall (alpha past the tables)" : "";
+          this.negLiftTime > COLLAPSE_CLAMP_TIME ? "front collapse (negative lift)" : "";
         if (reason) { this.collapsed = true; this.collapseReason = reason; }
       }
 
