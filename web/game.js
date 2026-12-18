@@ -1521,15 +1521,6 @@ function depowerBar(o) {
          `<u style="left:${at(p.upOut)}%;background:#5ccf7f"></u>` +
          `<u style="left:${at(p.upIn)}%;width:6px;margin-left:-3px;background:none;border:2px solid #5aa0ff;box-sizing:border-box"></u></span>`;
 }
-// marks at 80 % and 100 % of the rating, and a "!" above it, so the warning
-// does not rest on the colour alone
-function tensionBar(T) {
-  const Tmax = DATA.tether.force_max, hi = 1.25 * Tmax, f = Math.min(Math.max(T, 0) / hi, 1);
-  const col = T > Tmax ? "#ff6b6b" : T > 0.8 * Tmax ? "#ffb347" : "#6fc2ff";
-  return `<span class="bar wide"><i style="left:0;width:${f * 100}%;background:${col}"></i>` +
-         `<u style="left:${80 / 1.25}%;opacity:0.5"></u><u style="left:${100 / 1.25}%"></u></span>` +
-         (T > Tmax ? ` <b class="bad">!</b>` : "");
-}
 // The phase pill: what to fly now; chasing the optimum, a countdown to the
 // recommended switch so the pilot can start changing the trajectory.
 const phaseEl = document.getElementById("phase");
@@ -1617,11 +1608,56 @@ function readout(label, unit, width, right) {
     show(on) { el.style.display = on ? "" : "none"; },
   };
 }
-const roPower = readout("Power", "kW", 104), roOpt = readout("Optimum", "%", 78, true),
+// a field with no number: label and an empty field, filled by the caller
+function stripField(label, cls, right) {
+  const el = document.createElement("div");
+  el.className = "ro";
+  el.innerHTML = `<span class="lab">${label}</span><span class="f ${cls}"></span>`;
+  stripEl.insertBefore(el, right ? null : stripEl.querySelector(".gap"));
+  return { el, f: el.querySelector(".f"), show(on) { el.style.display = on ? "" : "none"; } };
+}
+const roPower = readout("Power", "kW", 104);
+// Tension meter: 25 segments of 5 % of the rating, 0 to 125 %. A segment's
+// colour is fixed by where it sits (ink, amber from 80 %, red from 100 %); only
+// how many are lit changes. No number at layer 1.
+const SEG_N = 25, SEG_STEP = 1.25 / SEG_N, SEG_PITCH = 6;   // [x rating], [px] segment + gap
+const roTension = stripField("Tension", "meter");
+roTension.f.innerHTML = `<span class="segs">${Array.from({ length: SEG_N }, (_, i) => {
+  const mid = (i + 0.5) * SEG_STEP;                    // the segment lights when tension reaches its middle
+  return `<i class="${mid > 1 ? "red" : mid > 0.8 ? "amb" : ""}"></i>`;
+}).join("")}<span class="band"></span></span>`;
+const segEls = [...roTension.f.querySelectorAll("i")], bandEl = roTension.f.querySelector(".band");
+let segLit = -1, bandAt = null;
+function updateTension(o) {
+  const f = Math.max(o.T, 0) / DATA.tether.force_max;
+  const n = Math.min(Math.floor(f / SEG_STEP + 0.5), SEG_N);   // segments with their middle at or below f
+  if (n !== segLit) { segEls.forEach((s, i) => s.classList.toggle("on", i < n)); segLit = n; }
+  // the optimum's target band: chasing the optimum only, at this phase's tension
+  let at = null;
+  if (sim.optimum && runLength > 0 && !o.launching && o.broken === null) {
+    const Topt = sim.optimum.at(o.phase === "out" ? "reel_out_tension" : "reel_in_tension", sim.cmd.windRef);
+    const k = Math.min(Math.max(Math.floor(Topt / DATA.tether.force_max / SEG_STEP), 1), SEG_N - 2);   // its segment
+    at = (k - 1) * SEG_PITCH;                                                                         // band over k-1..k+1
+  }
+  if (at !== bandAt) { bandEl.style.display = at === null ? "none" : ""; if (at !== null) bandEl.style.left = at + "px"; bandAt = at; }
+}
+const roOpt = readout("Optimum", "%", 78, true),
       roEnergy = readout("Energy", "Wh", 92, true), roTime = readout("Time", "", 74, true);
+// Strikes (Hard): three squares, red when used. Also shown if a strike happens in
+// another mode (an overspeed strikes in Easy too).
+const roStrikes = stripField("Strikes", "pips", true);
+roStrikes.f.innerHTML = "<i></i>".repeat(STRIKES_MAX);
+const pipEls = [...roStrikes.f.querySelectorAll("i")];
+let pipsShown = -1;
+function updateStrikes() {
+  roStrikes.show(runLength > 0 && (mode === "hard" || run.strikes > 0));
+  if (run.strikes !== pipsShown) { pipEls.forEach((p, i) => p.classList.toggle("used", i < run.strikes)); pipsShown = run.strikes; }
+}
 function updateStrip(o) {
   const P = o.power / 1000;
   roPower.set((P < -0.05 ? "−" : "") + Math.abs(P).toFixed(1));   // a real minus sign, and no "−0.0"
+  updateTension(o);
+  updateStrikes();
   roOpt.show(!PLANE);                                    // the aircraft have no optimum
   roOpt.set(run.optPct === null ? "–" : run.optPct.toFixed(0));
   const timed = runLength > 0;                           // free flight: no energy score, no clock
@@ -1653,14 +1689,14 @@ function updateHud(o) {
   const phase = o.broken !== null ? "TETHER BROKEN" : o.launching ? "LAUNCH" : o.phase === "out" ? "REEL-OUT" : "REEL-IN";
   const cycAvg = cy.open ? (o.energy - cy.eStart) / Math.max(o.t - cy.tStart, 1e-6) : null;
   const atLimit = o.vWinch >= DATA.winch.speed_max - 0.05;
-  // The strip (above) carries power now, the optimum, energy and time. Layer 1 keeps
-  // here what has no place on the strip yet (tension, depower in Hard, strikes);
+  // The strip (above) carries power now, tension, the optimum, energy, time and
+  // strikes. Layer 1 keeps here only Hard's depower (no place on the strip yet);
   // layer 2: the rest
   const more = infoLayer >= 2, auto = mode === "auto";
   const lines = [];
   if (more) lines.push(`<b>${auto ? "" : mode.toUpperCase() + " · "}${phase}</b>${runLength > 0 ? "" : "   free flight"}`,
-                       row("this cycle", `${cycAvg === null ? "—" : (cycAvg / 1000).toFixed(1) + " kW"}`));
-  lines.push(row(`<span class="${o.overload ? "bad" : ""}">tension</span>`, `${tensionBar(o.T)}${more ? ` ${(o.T / 1000).toFixed(1)} kN` : ""}`));
+                       row("this cycle", `${cycAvg === null ? "—" : (cycAvg / 1000).toFixed(1) + " kW"}`),
+                       row(`<span class="${o.overload ? "bad" : ""}">tension</span>`, `${(o.T / 1000).toFixed(1)} kN`));
   const spd = o.overspeed ? ` <span class="bad">OVERSPEED</span>` : atLimit ? ` <span class="warn">at limit</span>` : "";
   if (more) lines.push(row("winch", `${winchBar(o)} ${o.vWinch >= 0 ? " " : ""}${o.vWinch.toFixed(1)} m/s${spd}`));
   if (more || !easy)
@@ -1676,7 +1712,6 @@ function updateHud(o) {
     lines.push(row("cycles", `${cy.count}${cy.bestPower > 0 ? ` · best ${(cy.bestPower / 1000).toFixed(1)} kW` : ""}`));
   else if (more && cy.last && cy.last.valid)
     lines.push(`<span class="dim">last cycle ${(cy.last.power / 1000).toFixed(1)} kW${pctOpt(cy.last.power)} (practice, not scored)</span>`);
-  if (run.strikes) lines.push(row(`<span class="bad">strikes</span>`, `<span class="bad">${strikeDots()}</span>`));
   hud.innerHTML = lines.join("\n");
 
   if (detailsOn) {
