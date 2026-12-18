@@ -2022,11 +2022,12 @@ function drawWinch(o) {
     ? `<line x1="${X(-law.speedIn)}" x2="${X(-law.speedIn)}" y1="${T}" y2="${H - B}" stroke="#8a919a" stroke-width="1.5"/>`
     : `<line x1="${X(vLo)}" x2="${X(0)}" y1="${Y(law.forceIn)}" y2="${Y(law.forceIn)}" stroke="#8a919a" stroke-width="1.5"/>`;
   g += axText(X(vLo) + 6, law.inMode === "speed" ? T + 12 : Y(law.forceIn) - 5, "reel-in", "start", `fill:${C3.ink}`);
+  // your reel-out curve, then the optimum's dashed over it (at x1.00 they coincide: under the ink it was hidden)
+  g += `<polyline points="${ptsOf(curve(law.out), X, Y)}" fill="none" stroke="${C3.ink}" stroke-width="2"/>` + axText(W - R - 2, Y(Fcap) - 5, "reel-out", "end", `fill:${C3.ink}`);
   if (sim.optimum) {
     g += `<polyline points="${ptsOf(curve(law.outOpt), X, Y)}" fill="none" stroke="${C3.mag}" stroke-width="1.3" stroke-dasharray="4 3"/>`;
     for (const p of [law.optOut, law.optIn]) if (p) g += `<circle cx="${X(p[0]).toFixed(1)}" cy="${Y(p[1]).toFixed(1)}" r="4" fill="#fff" stroke="${C3.mag}" stroke-width="1.3"/>`;
   }
-  g += `<polyline points="${ptsOf(curve(law.out), X, Y)}" fill="none" stroke="${C3.ink}" stroke-width="2"/>` + axText(W - R - 2, Y(Fcap) - 5, "reel-out", "end", `fill:${C3.ink}`);
   const vt = (s) => s.map((p) => [p[1], p[2]]);
   if (show3.tw.last && rec.prev.length > 1) g += `<polyline points="${ptsOf(vt(rec.prev), X, Y)}" fill="none" stroke="${C3.grey}" stroke-width="1.5"/>`;
   if (show3.tw.cur && rec.cur.length > 1) g += `<polyline points="${ptsOf(vt(rec.cur), X, Y)}" fill="none" stroke="${C3.ink}" stroke-width="1" opacity="0.6"/>`;
@@ -2092,6 +2093,20 @@ function planeAxes(set) {
   const cd = [0, Math.ceil(Math.max(...cds) / sd) * sd], cl = [Math.floor(Math.min(0, ...cls) / sl) * sl, Math.ceil(Math.max(...cls) / sl) * sl];
   const ticks = (lo, hi, st) => { const t = []; for (let v = lo; v <= hi + 1e-9; v += st) t.push(+v.toFixed(3)); return t; };
   return { cd, cl, cdTicks: ticks(cd[0] + sd, cd[1], sd), clTicks: ticks(cl[0], cl[1], sl) };
+}
+// Sag (06 step 30): the tether's largest distance from the straight drum-kite line.
+// (physics' o.sag = L - |r| also counts the elastic stretch, so it went negative under tension)
+function tetherSag() {
+  const n = sim.nodes;
+  if (!n || n.length < 3) return 0;
+  const a = n[0], b = n[n.length - 1], d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+  if (dd < 1e-6) return 0;
+  let m = 0;
+  for (const p of n) {
+    const q = [p[0] - a[0], p[1] - a[1], p[2] - a[2]], t = (q[0] * d[0] + q[1] * d[1] + q[2] * d[2]) / dd;
+    m = Math.max(m, Math.hypot(q[0] - t * d[0], q[1] - t * d[1], q[2] - t * d[2]));   // distance from the line
+  }
+  return m;
 }
 // kN in a 76 px box: 2 decimals for a kite, 0 for MegAWES's hundreds
 const kN = (T) => (T / 1000).toFixed(T >= 1e5 ? 0 : T >= 1e4 ? 1 : 2);
@@ -2188,7 +2203,7 @@ function drawBars(o) {
   };
   bars.forEach((p, i) => { g += bar(i, p, p === best ? C3.ink : "#8a919a", false, first + i); });
   if (now !== null) g += bar(bars.length, now, "#fff", true, "now");
-  if (Popt) g += `<line x1="${L}" x2="${W - R}" y1="${Y(Popt).toFixed(1)}" y2="${Y(Popt).toFixed(1)}" stroke="${C3.mag}" stroke-width="1.5" stroke-dasharray="4 3"/>` + axText(W - R - 2, Y(Popt) - 4, `optimum ${(Popt / 1000).toFixed(1)}`, "end", `fill:${C3.mag}`);
+  if (Popt) g += `<line x1="${L}" x2="${W - R}" y1="${Y(Popt).toFixed(1)}" y2="${Y(Popt).toFixed(1)}" stroke="${C3.mag}" stroke-width="1.5" stroke-dasharray="4 3"/>` + axText(W - R - 2, T + 2, `optimum ${(Popt / 1000).toFixed(1)}`, "end", `fill:${C3.mag}`);   // top right, clear of the bars (the line is at most 5/6 up)
   g += axText(L + 4, T + 2, "kW", "start");
   plot("bars", `<svg width="${W}" height="${H}">${g}</svg>`);
 }
@@ -2245,7 +2260,7 @@ function updateSide(o) {
     put("alpha", signed(o.alphaWingDeg ?? o.alphaDeg, 1)); put("ld", cd > 0 ? (cl / cd).toFixed(1) : "–");
     put("cl", signed(cl, 2)); put("cd", cd.toFixed(3));
     put("beta", signedFix(o.betaDeg, 0)); put("roll", signedFix(o.rollDeg, 0)); put("turn", signedFix(o.turnRate / DEG, 0));
-    put("vkite", o.vTau.toFixed(1)); put("va", o.va.toFixed(1)); put("tground", kN(o.Tground)); put("sag", signed(o.sag, 1));
+    put("vkite", o.vTau.toFixed(1)); put("va", o.va.toFixed(1)); put("tground", kN(o.Tground)); put("sag", tetherSag().toFixed(1));
     setSeg("kcu", sim.cmd.rateScale);
   } else if (sideTab === "cycle") {
     drawPower(o); putCycleTable(o); drawBars(o);
