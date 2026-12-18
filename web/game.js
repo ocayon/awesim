@@ -1547,29 +1547,60 @@ function updatePowerPlot(o) {
 }
 
 // ---------------- HUD ----------------
-const hud = document.getElementById("hud-lines"), hudBox = document.getElementById("hud"), status = document.getElementById("status");
-function bar(x, lo, hi, centred) {
-  const f = Math.min(Math.max((x - lo) / (hi - lo), 0), 1);
-  const style = centred ? `left:${Math.min(f, 0.5) * 100}%;width:${Math.abs(f - 0.5) * 100}%` : `left:0;width:${f * 100}%`;
-  return `<span class="bar"><i style="${style}"></i></span>`;
-}
-// reeling speed: from the top reel-in speed to past the top reel-out speed
-// (overspeed), filled from zero; marks at zero and the top reel-out speed
-const WINCH_BAR_TOP = Math.max(6, DATA.winch.speed_max + 1);   // [m/s] right end of the bar (AP2: past its 10 m/s)
-function winchBar(o) {
-  const lo = DATA.winch.speed_min, hi = WINCH_BAR_TOP, at = (v) => 100 * Math.min(Math.max((v - lo) / (hi - lo), 0), 1);
-  const v = o.vWinch, col = o.overspeed ? "#ff6b6b" : v >= 0 ? "#5ccf7f" : "#5aa0ff";
-  return `<span class="bar wide"><i style="left:${Math.min(at(0), at(v))}%;width:${Math.abs(at(v) - at(0))}%;background:${col}"></i>` +
-         `<u style="left:${at(0)}%;opacity:0.5"></u><u style="left:${at(DATA.winch.speed_max)}%;background:#ff8a5c"></u></span>`;
-}
-// depower (power-tape length): powered on the left; marks at the optimum's
-// reel-out (solid, green) and reel-in (hollow, blue) settings at the set wind
-function depowerBar(o) {
-  const [lo, hi] = DATA.controls.depower_range, at = (u) => 100 * Math.min(Math.max((u - lo) / (hi - lo), 0), 1);
-  const p = sim.cmd.pump;
-  return `<span class="bar wide"><i style="left:0;width:${at(o.up)}%;background:#c9a2ff"></i>` +
-         `<u style="left:${at(p.upOut)}%;background:#5ccf7f"></u>` +
-         `<u style="left:${at(p.upIn)}%;width:6px;margin-left:-3px;background:none;border:2px solid #5aa0ff;box-sizing:border-box"></u></span>`;
+const status = document.getElementById("status");
+// One bar for every meter (06, "S3 + I2"): a grey track, one solid fill (amber and
+// red past their limits, where the bar has them), a fine ruler under the track
+// (every 10 %, longer at 0, 50 and 100 %). Markers under the bar: a solid magenta
+// triangle (the reel-out setting), a hollow one (the reel-in setting), a 3 px
+// magenta line (an optimum range). A centred bar fills from its zero and has a thin
+// zero tick through it. Built once; set() and the markers only move what changed.
+const SVGNS = "http://www.w3.org/2000/svg";
+// reel speed: symmetric about zero, to past the top reel-out speed (overspeed)
+const WINCH_BAR_TOP = Math.max(6, DATA.winch.speed_max + 1);   // [m/s] (AP2: past its 10 m/s)
+const BAR_H = 14;                                      // [px] track height; ruler and markers take 10 px under it
+function makeBar(width, { lo, hi, zero = null, amber = null, red = null }) {
+  width = Math.round(width);                           // the track's ends on whole pixels
+  const frac = (x) => Math.min(Math.max((x - lo) / (hi - lo), 0), 1);
+  const svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("class", "bar6"); svg.setAttribute("width", width); svg.setAttribute("height", BAR_H + 10);
+  svg.setAttribute("viewBox", `0 0 ${width} ${BAR_H + 10}`); svg.style.overflow = "visible";
+  let s = `<rect class="trk" width="${width}" height="${BAR_H}"/>`;
+  for (const c of ["ink", "amb", "red"]) s += `<rect class="${c}" height="${BAR_H}" width="0"/>`;
+  for (let i = 0; i <= 10; i++) {                      // the ruler: 1 px lines on the pixel grid
+    const x = Math.min(Math.round(i * width / 10) + 0.5, width - 0.5);
+    s += `<line x1="${x}" x2="${x}" y1="${BAR_H + 1}" y2="${BAR_H + (i % 5 ? 3 : 4)}"/>`;
+  }
+  if (zero !== null) s += `<rect class="zero" x="${(frac(zero) * width - 0.75).toFixed(2)}" y="-2" width="1.5" height="${BAR_H + 4}"/>`;
+  s += `<rect class="opt band" y="${BAR_H + 5}" height="3" width="0" style="display:none"/>` +
+       `<polygon class="opt mk-out" points="0,${BAR_H + 2} -5,${BAR_H + 9} 5,${BAR_H + 9}" style="display:none"/>` +
+       `<polygon class="hol mk-in" points="0,${BAR_H + 2.5} -4.5,${BAR_H + 8.5} 4.5,${BAR_H + 8.5}" style="display:none"/>`;
+  svg.innerHTML = s;
+  const fills = ["ink", "amb", "red"].map((c) => svg.querySelector("." + c));
+  const fa = amber !== null ? frac(amber) : red !== null ? frac(red) : 2, fr = red !== null ? frac(red) : 2;
+  const cache = new Map();
+  const attr = (el, k, v) => { const key = el.getAttribute("class") + k; if (cache.get(key) !== v) { el.setAttribute(k, v); cache.set(key, v); } };
+  const piece = (el, a, b) => { attr(el, "x", (a * width).toFixed(1)); attr(el, "width", Math.max(b - a, 0) * width > 0.05 ? ((b - a) * width).toFixed(1) : "0"); };
+  const mark = (cls) => {
+    const el = svg.querySelector("." + cls);
+    return (x) => {
+      attr(el, "style", x === null ? "display:none" : "");
+      if (x !== null) attr(el, "transform", `translate(${(frac(x) * width).toFixed(1)} 0)`);
+    };
+  };
+  const band = svg.querySelector(".band");
+  return {
+    svg,
+    set(x) {
+      const a0 = zero !== null ? frac(zero) : 0, b0 = frac(x), a = Math.min(a0, b0), b = Math.max(a0, b0);
+      piece(fills[0], a, Math.min(b, fa)); piece(fills[1], Math.max(a, fa), Math.min(b, fr)); piece(fills[2], Math.max(a, fr), b);
+    },
+    out: mark("mk-out"),                               // the reel-out setting (solid), or null
+    in: mark("mk-in"),                                 // the reel-in setting (hollow), or null
+    band(x0, x1) {                                     // an optimum range under the bar, or null
+      attr(band, "style", x0 === null ? "display:none" : "");
+      if (x0 !== null) { attr(band, "x", (frac(x0) * width).toFixed(1)); attr(band, "width", ((frac(x1) - frac(x0)) * width).toFixed(1)); }
+    },
+  };
 }
 // ---------------- message line ----------------
 // One line above the strip, only while there is something to say (06-messages.md).
@@ -1658,28 +1689,6 @@ function setSide(side, m) {
 }
 // the tether lengths where the optimum (or the fallback) switches phase
 function switchLengths() { return sim.switchLengths(); }
-// Tether length on the kite's whole range (its hardware limits). Chasing the
-// optimum, the recommended span (the optimum's reel-in and reel-out lengths)
-// is a bright band with its numbers; in free flight there is none.
-function strokeBar(o) {
-  const [lIn, lOut] = switchLengths(), Lmax = o.Lmax, lo = o.Lmin;
-  const at = (L) => 100 * Math.min(Math.max((L - lo) / (Lmax - lo), 0), 1);
-  const col = o.L > Lmax - MAX_LENGTH_WARN ? "#ff6b6b" : o.phase === "in" ? "#5aa0ff" : "#5ccf7f";
-  const span = runLength > 0 ? `<i style="left:${at(lIn)}%;width:${at(lOut) - at(lIn)}%;background:rgba(255,226,122,0.45);border-radius:0"></i>` +
-    `<u style="left:${at(lIn)}%;background:#ffe27a"></u><u style="left:${at(lOut)}%;background:#ffe27a"></u>` : "";
-  return `<span class="bar wide"><i style="left:0;width:${at(o.L)}%;background:${col};opacity:0.85"></i>${span}</span>`;
-}
-function tetherLine(o) {
-  const [lIn, lOut] = switchLengths();
-  let note;
-  if (runLength > 0) {
-    const inSpan = o.L >= lIn - 1 && o.L <= lOut + 1;
-    note = `<span style="color:${inSpan ? "#ffe27a" : "#ffb347"}">${SPAN} ${lIn.toFixed(0)}–${lOut.toFixed(0)} m${inSpan ? "" : " (outside)"}</span>`;
-  } else note = `<span class="dim">of ${o.Lmax.toFixed(0)} m</span>`;
-  return row("tether", `${strokeBar(o)} ${o.L.toFixed(0)} m ${note}`);
-}
-// a HUD line: the label in a fixed-width column (.k), so the values line up in a proportional font
-function row(label, value) { return `<span class="k">${label}</span>${value}`; }
 // the "Autopilot" tag after the phase word on the strip: only while it flies the kite
 const autopilotEl = document.getElementById("ap-tag");
 function updateAutopilotSign(o) {
@@ -1713,31 +1722,38 @@ function stripField(label, cls, right) {
   return { el, f: el.querySelector(".f"), show(on) { el.style.display = on ? "" : "none"; } };
 }
 const roPower = readout("Power", "kW", 104);
-// Tension meter: 25 segments of 5 % of the rating, 0 to 125 %. A segment's
-// colour is fixed by where it sits (ink, amber from 80 %, red from 100 %); only
-// how many are lit changes. No number at layer 1.
-const SEG_N = 25, SEG_STEP = 1.25 / SEG_N, SEG_PITCH = 6;   // [x rating], [px] segment + gap
+// "cycle 6.1" after Power, from layer 2: this cycle's mean power so far [kW]
+const cycEl = document.createElement("span");
+cycEl.className = "cyc"; cycEl.innerHTML = "cycle <b></b>";
+stripEl.insertBefore(cycEl, stripEl.querySelector(".gap"));
+const cycNum = cycEl.querySelector("b");
+// Tension meter: the bar from 0 to 125 % of the rating, ink up to 80 %, amber to
+// 100 %, red above. Chasing the optimum, a magenta line under it around the
+// optimum's tension for this phase. From layer 2 the tension in kN after it.
+const TENSION_TOP = 1.25, OPT_BAND = 0.075;            // [x rating] scale end; the optimum's line is +-7.5 % of the rating
 const roTension = stripField("Tension", "meter");
-roTension.f.innerHTML = `<span class="segs">${Array.from({ length: SEG_N }, (_, i) => {
-  const mid = (i + 0.5) * SEG_STEP;                    // the segment lights when tension reaches its middle
-  return `<i class="${mid > 1 ? "red" : mid > 0.8 ? "amb" : ""}"></i>`;
-}).join("")}<span class="band"></span></span>`;
-const segEls = [...roTension.f.querySelectorAll("i")], bandEl = roTension.f.querySelector(".band");
-let segLit = -1, bandAt = null;
+const tensionBar = makeBar(128, { lo: 0, hi: TENSION_TOP, amber: 0.8, red: 1 });
+roTension.f.innerHTML = `<span class="in" style="display:none"><b></b><span class="u">kN</span></span>`;
+roTension.f.prepend(tensionBar.svg);
+const tensionNum = roTension.f.querySelector(".in"), tensionNumB = tensionNum.querySelector("b");
 function updateTension(o) {
-  const f = Math.max(o.T, 0) / DATA.tether.force_max;
-  const n = Math.min(Math.floor(f / SEG_STEP + 0.5), SEG_N);   // segments with their middle at or below f
-  if (n !== segLit) { segEls.forEach((s, i) => s.classList.toggle("on", i < n)); segLit = n; }
-  // the optimum's target band: chasing the optimum only, at this phase's tension
-  let at = null;
-  if (sim.optimum && runLength > 0 && !o.launching && o.broken === null) {
-    const Topt = sim.optimum.at(o.phase === "out" ? "reel_out_tension" : "reel_in_tension", sim.cmd.windRef);
-    const k = Math.min(Math.max(Math.floor(Topt / DATA.tether.force_max / SEG_STEP), 1), SEG_N - 2);   // its segment
-    at = (k - 1) * SEG_PITCH;                                                                         // band over k-1..k+1
-  }
-  if (at !== bandAt) { bandEl.style.display = at === null ? "none" : ""; if (at !== null) bandEl.style.left = at + "px"; bandAt = at; }
+  const Tmax = DATA.tether.force_max;
+  tensionBar.set(Math.max(o.T, 0) / Tmax);
+  let k = null;                                        // the optimum's tension for this phase, chasing the optimum only
+  if (sim.optimum && runLength > 0 && !o.launching && o.broken === null)
+    k = sim.optimum.at(o.phase === "out" ? "reel_out_tension" : "reel_in_tension", sim.cmd.windRef) / Tmax;
+  tensionBar.band(k === null ? null : k - OPT_BAND, k + OPT_BAND);
+  const more = infoLayer >= 2;
+  tensionNum.style.display = more ? "" : "none";
+  if (more) { const t = (o.T / 1000).toFixed(1); if (tensionNumB.textContent !== t) tensionNumB.textContent = t; }
 }
-const roOpt = readout("Optimum", "%", 78, true),
+// Hard, layer 1: a small depower bar (no number), so a Hard pilot is not blind
+// here; marks at the optimum's reel-out (solid) and reel-in (hollow) settings
+const roDepower = stripField("Depower", "meter");
+const [DEPOWER_LO, DEPOWER_HI] = DATA.controls.depower_range;   // [m] power-tape length: more is more depowered
+const depowerStripBar = makeBar(84, { lo: DEPOWER_LO, hi: DEPOWER_HI });
+roDepower.f.append(depowerStripBar.svg);
+const roOpt = readout("Optimum", "%", 70, true),
       roEnergy = readout("Energy", "Wh", 92, true), roTime = readout("Time", "", 74, true);
 // Strikes (Hard): three squares, red when used. Also shown if a strike happens in
 // another mode (an overspeed strikes in Easy too).
@@ -1788,43 +1804,164 @@ function updatePhaseRing(o, dt) {
   ringAngle = (ringAngle + (out ? 1 : -1) * RING_SPEED * dt) % 360;   // angle += direction x speed x time
   ringGap.setAttribute("transform", `rotate(${ringAngle.toFixed(1)} 16 16)`);
 }
+// ---------------- layer 2 (06, "B2") ----------------
+// No panels: each item is a see-through row with a dark label; numbers and bars
+// sit in solid white boxes (number boxes 72 px). Kite top left: position view,
+// Elevation, Azimuth, Height, Depower, Steering, Wind at kite. Ground station
+// under the drum inset (as wide as its frame): Reel speed, Tether.
+const l2Kite = document.getElementById("l2kite"), l2Gs = document.getElementById("l2gs");
+const L2_BAR_W = 122;                                  // [px] 232 column - row padding and lines - 72 number box - gaps and box padding
+function l2Row(parent, cls, html) {
+  const el = document.createElement("div");
+  el.className = "l2r " + cls; el.innerHTML = html; parent.appendChild(el);
+  let on = true;
+  return { el, show(v) { if (v !== on) { el.style.display = v ? "" : "none"; on = v; } } };
+}
+const l2NumBox = (unit) => `<span class="bx n"><span class="in"><b></b>${unit ? `<span class="u">${unit}</span>` : ""}</span></span>`;
+function l2Setter(el) {
+  const b = el.querySelector("b");
+  return (text) => { if (b.textContent !== text) b.textContent = text; };
+}
+// a number row: label left, number box right
+function l2Num(parent, label, unit) {
+  const r = l2Row(parent, "num", `<span class="lab">${label}</span>${l2NumBox(unit)}`);
+  return { ...r, set: l2Setter(r.el) };
+}
+// a bar row: label above, the bar box and the number box under it
+function l2Bar(parent, label, unit, opts) {
+  const r = l2Row(parent, "bar", `<span class="lab">${label}</span><div class="bb"><span class="bx b"></span>${l2NumBox(unit)}</div>`);
+  const bar = makeBar(L2_BAR_W, opts);
+  r.el.querySelector(".bx.b").appendChild(bar.svg);
+  return { ...r, bar, set: l2Setter(r.el) };
+}
+// a text row (the aircraft's surfaces, the model's notes)
+function l2Text(parent) {
+  const r = l2Row(parent, "txt", "");
+  return { ...r, set(html) { if (r.el.dataset.html !== html) { r.el.innerHTML = html; r.el.dataset.html = html; } } };
+}
+// Kite position (P1): the half dome of the wind window seen from the ground
+// station looking downwind (orthographic), grid every 15°; the kite as a dot
+// with a fading trail of the last 3 s; the optimum's figure-eight dashed magenta.
+const DOME_R = 80, DOME_W = 2 * DOME_R + 8, DOME_H = DOME_R + 6, DOME_CX = DOME_W / 2, DOME_CY = DOME_R + 3;
+// elevation and azimuth [deg] to the picture; +azimuth (+y) is on the left, as seen from behind the station
+function domeXY(el, az) {
+  const e = el * DEG, a = az * DEG;
+  return [DOME_CX - DOME_R * Math.cos(e) * Math.sin(a), DOME_CY - DOME_R * Math.sin(e)];
+}
+const ptsText = (pts) => pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+const TRAIL_T = 3, TRAIL_DT = 0.05, TRAIL_PARTS = 6;   // [s] trail length, sample step; drawn in parts of rising opacity
+const domeRow = l2Row(l2Kite, "pos", (() => {
+  let g = `<path class="rim" d="M${DOME_CX - DOME_R},${DOME_CY} A${DOME_R},${DOME_R} 0 0 1 ${DOME_CX + DOME_R},${DOME_CY} Z"/>`;
+  for (let el = 15; el < 90; el += 15) g += `<polyline class="grid" points="${ptsText([domeXY(el, -90), domeXY(el, 90)])}"/>`;
+  for (let az = -75; az <= 75; az += 15) {
+    const pts = []; for (let el = 0; el <= 90; el += 5) pts.push(domeXY(el, az));
+    g += `<polyline class="grid" points="${ptsText(pts)}"/>`;
+  }
+  g += `<g class="opt-path"></g>`;
+  for (let i = 0; i < TRAIL_PARTS; i++) g += `<polyline class="trail" style="opacity:${((i + 1) / TRAIL_PARTS * 0.8).toFixed(2)}"/>`;
+  g += `<circle class="dot" r="3.5" fill="var(--b-ink)"/>`;
+  return `<svg class="dome" width="${DOME_W}" height="${DOME_H}" viewBox="0 0 ${DOME_W} ${DOME_H}">${g}</svg>`;
+})());
+const domeOpt = domeRow.el.querySelector(".opt-path"), domeTrail = [...domeRow.el.querySelectorAll(".trail")],
+      domeDot = domeRow.el.querySelector(".dot");
+let domeOptK = null, domePts = [], domePtsT = -1;
+function updateDome(o) {
+  // the optimum's figure-eight (its reel-out part), at the wind; redrawn when the wind's table row changes
+  const k = GHOSTS.length && !PLANE ? ghostWindIndex(sim.cmd.windRef) : null;
+  if (k !== domeOptK) {
+    let html = "";
+    if (k !== null) {
+      const g = GHOSTS[k], runs = [];
+      let cur = null;
+      for (let i = 0; i < g.out.length; i++) {
+        if (!g.out[i]) { cur = null; continue; }
+        const [x, y, z] = g.xyz.slice(3 * i, 3 * i + 3), r = Math.hypot(x, y, z);
+        if (!cur) runs.push(cur = []);
+        cur.push(domeXY(Math.asin(z / r) / DEG, Math.atan2(y, x) / DEG));
+      }
+      html = runs.map((p) => `<polyline class="opt" points="${ptsText(p)}"/>`).join("");
+    }
+    domeOpt.innerHTML = html; domeOptK = k;
+  }
+  // the trail: a sample every TRAIL_DT of flight time, the last TRAIL_T seconds
+  if (o.t < domePtsT) domePts = [];                    // a new flight
+  if (!domePts.length || o.t - domePtsT >= TRAIL_DT) {
+    domePts.push(domeXY(o.elevation, o.azimuth)); domePtsT = o.t;
+    if (domePts.length > TRAIL_T / TRAIL_DT + 1) domePts.shift();
+    const n = Math.ceil((domePts.length - 1) / TRAIL_PARTS);
+    domeTrail.forEach((pl, i) => {                     // oldest part first (faintest); parts share their end points
+      const part = domePts.slice(i * n, (i + 1) * n + 1);
+      pl.setAttribute("points", part.length > 1 ? ptsText(part) : "");
+    });
+  }
+  const [x, y] = domeXY(o.elevation, o.azimuth);
+  domeDot.setAttribute("cx", x.toFixed(1)); domeDot.setAttribute("cy", y.toFixed(1));
+}
+const [STEER_LO, STEER_HI] = DATA.controls.steering_range;
+const l2El = l2Num(l2Kite, "Elevation", "°"), l2Az = l2Num(l2Kite, "Azimuth", "°"), l2Height = l2Num(l2Kite, "Height", "m");
+const l2Depower = l2Bar(l2Kite, "Depower", "m", { lo: DEPOWER_LO, hi: DEPOWER_HI });
+const l2Steer = l2Bar(l2Kite, "Steering", "", { lo: STEER_LO, hi: STEER_HI, zero: 0 });
+const l2Turn = l2Num(l2Kite, "Turn rate", "°/s");      // the aircraft, instead of steering
+const l2Surf = l2Text(l2Kite);                         // the aircraft: control surfaces (also Hard at layer 1)
+const l2Wind = l2Num(l2Kite, "Wind at kite", "m/s");
+const l2Note = l2Text(l2Kite);                         // the model's notes (turn limited, past the data)
+// ground station: reel speed centred on zero, red past the top reel-out speed;
+// tether from TETHER_LO to the end of the drum, amber where "Tether nearly out" warns
+const TETHER_LO = Math.round(0.35 * DATA.tether.length_max / 10) * 10;   // [m] 150 for the V3's 415 m
+const l2Reel = l2Bar(l2Gs, "Reel speed", "m/s", { lo: -WINCH_BAR_TOP, hi: WINCH_BAR_TOP, zero: 0, red: DATA.winch.speed_max });
+const l2Tether = l2Bar(l2Gs, "Tether", "m", { lo: TETHER_LO, hi: DATA.tether.length_max, amber: DATA.tether.length_max - MAX_LENGTH_WARN });
+const signedFix = (x, d) => (x > 0 && +x.toFixed(d) !== 0 ? "+" : "") + signed(x, d);   // "+2.6", "−13", "0.00"
+function updateLayer2(o) {
+  const more = infoLayer >= 2 && !inMenu, hard = mode === "hard", chase = runLength > 0, pump = sim.cmd.pump;
+  // kite column
+  domeRow.show(more); l2El.show(more); l2Az.show(more); l2Height.show(more); l2Wind.show(more);
+  if (more) {
+    updateDome(o);
+    l2El.set(o.elevation.toFixed(0)); l2Az.set(signedFix(o.azimuth, 0)); l2Height.set(o.height.toFixed(0));
+    l2Wind.set(o.vw.toFixed(1));
+  }
+  const depower = more && !PLANE && mode !== "easy";   // Hard and the autopilot (in Easy it only jumps between two settings)
+  l2Depower.show(depower);
+  if (depower) {
+    l2Depower.bar.set(o.up); l2Depower.bar.out(pump.upOut); l2Depower.bar.in(pump.upIn);
+    l2Depower.set(o.up.toFixed(2));
+  }
+  l2Steer.show(more && !PLANE); l2Turn.show(more && !!PLANE);
+  if (more && !PLANE) { l2Steer.bar.set(o.us); l2Steer.set(signedFix(o.us, 2)); }
+  if (more && PLANE) l2Turn.set(signedFix(o.turnRate / DEG, 0));
+  const surf = !!o.surf && (more || hard);
+  l2Surf.show(surf);
+  if (surf) l2Surf.set(`ail <span>${fmtAil(o.surf[0]).trim()}</span>  elev <span>${(o.surf[1] * 57.3).toFixed(1)}°</span>  rud <span>${(o.surf[2] * 57.3).toFixed(1)}°</span>`);
+  const note = o.saturated ? "Turn limited by lift"
+    : o.pastData ? `α ${o.alphaWingDeg.toFixed(0)}° past the ${PLANE_TEXT.short} data`
+    : !o.alphaValid ? `Outside ${MODEL === "rom" ? "ROM validity" : "the tables' range"}` : "";
+  l2Note.show(more && !!note);
+  if (more && note) l2Note.set(note);
+  l2Kite.style.display = more || surf ? "" : "none";
+  // ground station, under the drum inset (or under its "Drum [I]" tab when hidden);
+  // the old details panel (layer 3) sits there for now, so they hide for it
+  const gs = more && !detailsOn;
+  l2Gs.style.display = gs ? "" : "none";
+  if (gs) {
+    const top = insetView >= 0 ? INSET_M + INSET_TAB + INSET_FRAME + INSET_H + 3 + 1 + 6 : INSET_M + 26 + 6;
+    if (l2Gs.dataset.top !== String(top)) { l2Gs.style.top = top + "px"; l2Gs.dataset.top = top; }
+    l2Reel.bar.set(o.vWinch); l2Reel.set(signedFix(o.vWinch, 1));
+    const [lIn, lOut] = switchLengths();
+    l2Tether.bar.set(o.L); l2Tether.bar.band(chase ? lIn : null, lOut); l2Tether.set(o.L.toFixed(0));
+  }
+  // the strip: "cycle" (this cycle's mean power so far) and the tension in kN from layer 2; Hard's depower at layer 1
+  const cy = o.cycle, cycAvg = cy.open ? (o.energy - cy.eStart) / Math.max(o.t - cy.tStart, 1e-6) : null;
+  cycEl.style.display = more ? "" : "none";
+  if (more) { const t = cycAvg === null ? "–" : signed(cycAvg / 1000, 1); if (cycNum.textContent !== t) cycNum.textContent = t; }
+  const stripDepower = infoLayer === 1 && hard && !PLANE;
+  roDepower.show(stripDepower);
+  if (stripDepower) { depowerStripBar.set(o.up); depowerStripBar.out(pump.upOut); depowerStripBar.in(pump.upIn); }
+}
 function updateHud(o) {
   updateAutopilotSign(o);
   updateStrip(o);
-  const c = DATA.controls, easy = mode !== "hard", cy = o.cycle, pump = sim.cmd.pump;
-  const phase = o.broken !== null ? "TETHER BROKEN" : o.launching ? "LAUNCH" : o.phase === "out" ? "REEL-OUT" : "REEL-IN";
-  const cycAvg = cy.open ? (o.energy - cy.eStart) / Math.max(o.t - cy.tStart, 1e-6) : null;
-  const atLimit = o.vWinch >= DATA.winch.speed_max - 0.05;
-  // The strip (above) carries power now, tension, the optimum, energy, time and
-  // strikes. Layer 1 keeps here only Hard's depower (no place on the strip yet);
-  // layer 2: the rest
-  const more = infoLayer >= 2, auto = mode === "auto";
-  const lines = [];
-  if (more) lines.push(`<b>${auto ? "" : mode.toUpperCase() + " · "}${phase}</b>${runLength > 0 ? "" : "   free flight"}`,
-                       row("this cycle", `${cycAvg === null ? "—" : (cycAvg / 1000).toFixed(1) + " kW"}`),
-                       row(`<span class="${o.overload ? "bad" : ""}">tension</span>`, `${(o.T / 1000).toFixed(1)} kN`));
-  const spd = o.overspeed ? ` <span class="bad">OVERSPEED</span>` : atLimit ? ` <span class="warn">at limit</span>` : "";
-  if (more) lines.push(row("winch", `${winchBar(o)} ${o.vWinch >= 0 ? " " : ""}${o.vWinch.toFixed(1)} m/s${spd}`));
-  if (more || !easy)
-    lines.push(o.surf ? row("surfaces", `ail ${fmtAil(o.surf[0])}  elev ${(o.surf[1] * 57.3).toFixed(1).padStart(5)}°  rud ${(o.surf[2] * 57.3).toFixed(1).padStart(5)}°   α ${o.alphaDeg.toFixed(1)}°  β ${o.betaDeg.toFixed(1)}°  va ${o.va.toFixed(0)} m/s`)
-                      : row("depower", `${depowerBar(o)} ${o.up.toFixed(2)} m`));
-  if (more)
-    lines.push(tetherLine(o),
-               row("height", `${o.height.toFixed(0)} m   el ${o.elevation.toFixed(0)}°   az ${o.azimuth.toFixed(0)}°`),
-               row("wind", `<b>${o.vw.toFixed(1)} m/s</b> at the kite <span class="dim">(${sim.cmd.windRef} m/s at ${WIND_HREF} m)</span>`),
-               PLANE ? row("turn", `${o.turnRate.toFixed(2)} rad/s`) : row("steer", bar(o.us, c.steering_range[0], c.steering_range[1], true)));
-  // the energy is on the strip; the cycle count and the best cycle from layer 2
-  if (more && runLength > 0)
-    lines.push(row("cycles", `${cy.count}${cy.bestPower > 0 ? ` · best ${(cy.bestPower / 1000).toFixed(1)} kW` : ""}`));
-  else if (more && cy.last && cy.last.valid)
-    lines.push(`<span class="dim">last cycle ${(cy.last.power / 1000).toFixed(1)} kW${pctOpt(cy.last.power)} (practice, not scored)</span>`);
-  // the model's notes: off the message line, from layer 2
-  const note = o.saturated ? "turn limited by lift"
-    : o.pastData ? `α ${o.alphaWingDeg.toFixed(0)}° past the ${PLANE_TEXT.short} data`
-    : !o.alphaValid ? `outside ${MODEL === "rom" ? "ROM validity" : "the tables' range"}` : "";
-  if (more && note) lines.push(row("note", `<span class="warn">${note}</span>`));
-  hud.innerHTML = lines.join("\n");
-  hudBox.style.display = lines.length ? "" : "none";   // Easy, layer 1: nothing left in the panel
+  updateLayer2(o);
+  const easy = mode !== "hard", cy = o.cycle, pump = sim.cmd.pump;
 
   if (detailsOn) {
     const aCls = o.stalled ? "bad" : (o.alphaValid ? "ok" : "warn");

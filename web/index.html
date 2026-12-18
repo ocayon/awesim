@@ -20,7 +20,6 @@
     --btn-border: #2c4862;
     --btn-sel-bg: #22405c;
     --btn-primary: #3f9be0;
-    --bar-bg: #33404c;
     --text: #e8f0f6;
     --text-bright: #eef4f9;
     --text-help: #dfe8ef;
@@ -54,10 +53,6 @@
   @font-face { font-family: "Barlow Semi Condensed"; font-weight: 600; font-display: swap;
                src: url("fonts/barlow-semi-condensed-latin-600.woff2") format("woff2"); }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--sky); font-family: var(--font-mono); }
-  #hud { position: absolute; top: 10px; left: 10px; background: var(--panel-bg); color: var(--text); padding: 10px 12px;
-         border-radius: 8px; font: 15px var(--font-ui); font-variant-numeric: tabular-nums; line-height: 1.45; min-width: 300px;
-         pointer-events: none; white-space: pre; }
-  #hud .k { display: inline-block; width: 5.2em; }   /* the label column: values line up in a proportional font */
   #status { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); font: 600 22px var(--font-ui);
             color: var(--white); background: var(--panel-bg-strong); padding: 6px 14px; border-radius: 8px;
             pointer-events: none; text-align: center; }
@@ -65,11 +60,11 @@
   #status:empty { display: none; }   /* the dark backing only when there is a message */
   /* the status strip (06): readouts along the bottom; a readout = grey label outside a white field, number right-aligned */
   #strip { position: absolute; left: 0; right: 0; bottom: 0; height: 48px; box-sizing: border-box; display: flex; align-items: center;
-           gap: 18px; padding: 0 14px; background: var(--b-strip); border-top: 1px solid var(--b-strip-line);
+           gap: 12px; padding: 0 14px; background: var(--b-strip); border-top: 1px solid var(--b-strip-line);
            font-family: var(--font-b); color: var(--b-ink); white-space: nowrap; pointer-events: none; }
   #strip .gap { flex: 1; }
   /* the phase indicator: a ring whose gap turns clockwise on reel-out, anticlockwise on reel-in; + or − inside */
-  #strip .ph { display: flex; align-items: center; gap: 8px; min-width: 150px; }
+  #strip .ph { display: flex; align-items: center; gap: 8px; min-width: 140px; }
   #phase-word { font: 600 22px var(--font-b); }
   .ro { display: flex; align-items: center; gap: 8px; }
   .ro .lab { font: 500 15px var(--font-b); color: var(--b-label); }
@@ -78,14 +73,19 @@
   .ro .in { display: inline-flex; align-items: baseline; gap: 4px; text-box: trim-both cap alphabetic; }   /* digits optically centred */
   .ro b { font: 600 24px var(--font-b); font-variant-numeric: tabular-nums; }
   .ro .u { font: 300 17px var(--font-b); color: var(--b-label); }
-  /* tension meter: 25 segments, 0 to 125 % of the rating; lit ink up to 80 %, amber to 100 %, red above */
-  .ro .f.meter { padding: 0 9px; }
-  .segs { position: relative; display: inline-flex; gap: 2px; }
-  .segs i { display: block; width: 4px; height: 14px; background: #d4d8dc; }
-  .segs i.on { background: var(--b-ink); }
-  .segs i.on.amb { background: var(--b-amber); }
-  .segs i.on.red { background: var(--b-red); }
-  .segs .band { position: absolute; bottom: -6px; height: 3px; width: 16px; background: var(--b-optimum); }   /* the optimum's 3 segments */
+  /* a bar (S3 + I2): grey track, one solid fill, a fine ruler under it; magenta markers under the bar */
+  .bar6 { display: block; flex: none; }
+  .bar6 .trk { fill: #d4d8dc; }
+  .bar6 .ink { fill: var(--b-ink); } .bar6 .amb { fill: var(--b-amber); } .bar6 .red { fill: var(--b-red); }
+  .bar6 line { stroke: var(--b-field-line); stroke-width: 1; shape-rendering: crispEdges; }
+  .bar6 .zero { fill: var(--b-ink); }
+  .bar6 .opt { fill: var(--b-optimum); }
+  .bar6 .hol { fill: #fff; stroke: var(--b-optimum); stroke-width: 1.3; }
+  /* tension meter on the strip: the bar, and from layer 2 the tension in kN after it */
+  .ro .f.meter { gap: 10px; padding: 3px 9px 0; }
+  .ro .f.meter .in { padding-bottom: 3px; }
+  #strip .cyc { font: 500 15px var(--font-b); color: var(--b-label); margin-left: -6px; }
+  #strip .cyc b { font: 600 17px var(--font-b); color: var(--b-ink); font-variant-numeric: tabular-nums; }
   /* strikes (Hard): three squares, red when used */
   .ro .f.pips { justify-content: center; gap: 5px; min-width: 64px; padding: 0 8px; }
   .pips i { display: block; width: 10px; height: 10px; box-sizing: border-box; border: 1.5px solid var(--b-label); background: #fff; }
@@ -137,8 +137,33 @@
         font: 600 13px var(--font-b); color: var(--b-ink); background: #fff; border: 1px solid var(--b-field-line); border-radius: 3px;
         cursor: pointer; pointer-events: auto; }
   .ib.on { background: var(--b-ink); border-color: var(--b-ink); color: #fff; }
-  .bar { display: inline-block; width: 120px; height: 9px; background: var(--bar-bg); position: relative; vertical-align: middle; border-radius: 3px; }
-  .bar > i { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 3px; }
+  /* layer 2 (B2): no panels; see-through rows with a dark label, solid white bar and number boxes.
+     Kite top left; ground station under the drum inset, as wide as its frame */
+  .l2col { position: absolute; width: 232px; display: flex; flex-direction: column; gap: 5px; font-family: var(--font-b);
+           color: var(--b-ink); white-space: nowrap; pointer-events: none; }
+  #l2kite { top: 10px; left: 10px; }
+  #l2gs { right: 10px; }
+  .l2r { box-sizing: border-box; padding: 3px 3px 3px 9px; background: rgba(255,255,255,0.55); border: 1px solid rgba(154,161,170,0.9);
+         border-radius: 2px; }
+  .l2r .lab { font: 500 15px var(--font-b); }
+  .l2r.num { display: flex; align-items: center; justify-content: space-between; }
+  .l2r.bar { padding-top: 4px; }
+  .l2r .bb { display: flex; gap: 6px; margin-top: 3px; }
+  .l2r .bx { display: flex; align-items: center; box-sizing: border-box; height: 30px; background: #fff; border: 1px solid var(--b-field-line);
+             border-radius: 2px; }
+  .l2r.bar .bx { height: 38px; }
+  .l2r .bx.b { flex: 1; justify-content: center; padding: 3px 8px 0; }
+  .l2r .bx.n { min-width: 72px; justify-content: flex-end; padding: 0 6px 2px; }
+  .l2r .in { display: inline-flex; align-items: baseline; gap: 3px; text-box: trim-both cap alphabetic; }
+  .l2r b { font: 600 20px var(--font-b); font-variant-numeric: tabular-nums; }
+  .l2r .u { font: 300 15px var(--font-b); color: var(--b-label); }
+  .l2r.pos { display: flex; justify-content: center; padding: 6px 3px 3px; }
+  .l2r.txt { padding: 6px 9px; font: 500 15px var(--font-b); }
+  .l2r.txt span { font-variant-numeric: tabular-nums; }
+  .dome .grid { stroke: #d4d8dc; stroke-width: 0.75; fill: none; }
+  .dome .rim { fill: #fff; stroke: var(--b-field-line); stroke-width: 1; }
+  .dome .opt { fill: none; stroke: var(--b-optimum); stroke-width: 1.3; stroke-dasharray: 3 2.5; }
+  .dome .trail { fill: none; stroke: var(--b-ink); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
   .warn { color: var(--warn); } .bad { color: var(--bad); } .ok { color: var(--ok); }
   #menu { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
           background: var(--overlay-bg); font-family: var(--font-ui); color: var(--text-bright); z-index: 5; }
@@ -174,8 +199,6 @@
   #mode-desc { margin: -12px 0 18px; font-size: 13px; line-height: 1.45; color: var(--muted); }
   #mode-desc b { color: var(--white); }
   #menu-opt b { color: var(--white); }
-  .bar.wide { width: 150px; }
-  .bar > u { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--white); }
   .dim { color: var(--dim); }
   #details { position: absolute; top: 10px; right: 10px; background: var(--panel-bg); color: var(--text); padding: 10px 12px;
              border-radius: 8px; font-size: 12px; line-height: 1.45; pointer-events: none; white-space: pre; }
@@ -196,7 +219,8 @@
 </style>
 </head>
 <body>
-<div id="hud"><div id="hud-lines"></div></div>
+<div id="l2kite" class="l2col" style="display:none"></div>
+<div id="l2gs" class="l2col" style="display:none"></div>
 <div id="status"></div>
 <div id="menu" style="display:none"><div class="card">
   <h1>AWESim <span class="dim" style="font-size:0.45em;font-weight:normal">v1.4.0</span></h1>
