@@ -209,6 +209,24 @@
                border-radius: 8px; font-size: 12px; line-height: 1.5; pointer-events: none; }
   #powerplot svg text { fill: var(--muted); font: 12px var(--font-ui); }
   #winchplot svg text { fill: var(--muted); font: 12px var(--font-ui); }
+  /* layer 3: a solid sidebar on the right, from the top to the strip; the 3D view shrinks to the space left of it
+     (game.js layoutView) and layer 2 shrinks to 85 % beside it */
+  #side { position: absolute; top: 0; right: 0; bottom: 48px; width: 380px; box-sizing: border-box; padding: 12px 14px;
+          background: var(--b-page); border-left: 1px solid var(--b-strip-line); font-family: var(--font-b); color: var(--b-ink);
+          overflow-y: auto; }
+  #side .tabs { display: flex; align-items: center; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid #dde0e4; }
+  #side .tabs button { padding: 3px 9px; border: 1px solid transparent; border-radius: 2px; background: none; cursor: pointer;
+                       font: 500 15px var(--font-b); color: var(--b-label); }
+  #side .tabs button:hover { color: var(--b-ink); }
+  #side .tabs button.on { background: #fff; border-color: var(--b-field-line); font-weight: 600; color: var(--b-ink); }
+  #side .tabs .kc { margin-left: auto; }
+  #side h3 { margin: 16px 0 8px; font: 600 16px var(--font-b); }
+  body.l3 #l2kite { transform: scale(0.85); transform-origin: top left; }
+  body.l3 #l2gs { right: 390px; transform: scale(0.85); transform-origin: top right; }
+  body.l3 #msgline { right: 380px; }
+  body.l3 #keys-float { right: 394px; }
+  body.l3 #status { left: calc((100% - 380px) / 2); }
+  body.l3 #plots { display: none; }
   #results { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--overlay-bg-light);
              font-family: var(--font-ui); color: var(--text-bright); pointer-events: none; }
   #results .card { background: var(--card-bg-strong); border-radius: 14px; padding: 26px 34px; min-width: 460px; text-align: center; }
@@ -248,6 +266,14 @@
   <div class="note">Reel out flying figure-eights, then climb and reel in. Don't pay out the whole tether: it snaps. Score: the net energy of full pumping cycles (50 m stroke or more). In Hard, three strikes (overload or overspeed) end the run.</div>
 </div></div>
 <div id="details" style="display:none"></div>
+<div id="side" style="display:none">
+  <div class="tabs"><button data-tab="winch">Winch</button><button data-tab="kite">Kite</button><button data-tab="cycle">Cycle</button><button data-tab="wind">Wind</button><button data-tab="view">View</button><span class="kc"><span>Tab</span></span></div>
+  <section data-tab="winch"><h3>Winch</h3></section>
+  <section data-tab="kite"><h3>Aerodynamics</h3></section>
+  <section data-tab="cycle"><h3>Power</h3></section>
+  <section data-tab="wind"><h3>Wind</h3></section>
+  <section data-tab="view"><h3>View</h3></section>
+</div>
 <div id="plots"><div id="powerplot" style="display:none"></div><div id="winchplot" style="display:none"></div></div>
 <div id="results" style="display:none"></div>
 <div id="msgline" style="display:none"><div id="msg-l"></div><div id="msg-r"></div></div>

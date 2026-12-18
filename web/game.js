@@ -45,6 +45,9 @@ const { KiteSim, vec } = globalThis.KitePhysics;
 // ---------------- scene ----------------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(window.devicePixelRatio);
+// the 3D view: the whole window, or at layer 3 the part left of the sidebar (layoutView)
+const SIDE_W = 380;                                    // [CSS px] the layer-3 sidebar
+const viewW = () => window.innerWidth - (document.body.classList.contains("l3") ? SIDE_W : 0);
 renderer.setSize(window.innerWidth, window.innerHeight);
 document.body.appendChild(renderer.domElement);
 
@@ -736,7 +739,7 @@ window.addEventListener("keydown", (e) => {
     case "+": case "=": case "-": case "_":
       if (runLength > 0) { keyNote(e.key === "-" || e.key === "_" ? "−" : "+", "Wind fixed in a timed run"); break; }
       sim.cmd.windRef = Math.min(Math.max(sim.cmd.windRef + (e.key === "+" || e.key === "=" ? 1 : -1), 2), 20); break;
-    case "tab": break;                                 // switches the layer-3 tabs once the sidebar exists (06 step 19)
+    case "tab": if (infoLayer >= 3) setTab(SIDE_TABS[(SIDE_TABS.indexOf(sideTab) + (e.shiftKey ? SIDE_TABS.length - 1 : 1)) % SIDE_TABS.length]); break;
     case "r": relaunch(); break;
     case "c": camMode = (camMode + 1) % CAM_MODES.length; orbit.enabled = CAM_MODES[camMode] === "orbit"; firstFrame = true; orbitInit = false; break;
     case "k": sim.cmd.rateScale = sim.cmd.rateScale === 1 ? 3 : 1; break;
@@ -754,10 +757,18 @@ window.addEventListener("keydown", (e) => {
 });
 window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
 window.addEventListener("blur", () => keys.clear());   // no key stuck down (Space: reel-in) when the window loses focus
-window.addEventListener("resize", () => {
-  camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-});
+window.addEventListener("resize", layoutView);
+// Fit the 3D view to the space it has: the renderer's size, and the camera's aspect
+// to match (or the scene stretches); then its projection must be rebuilt from it.
+function layoutView() {
+  const l3 = infoLayer >= 3;
+  document.body.classList.toggle("l3", l3);
+  sideEl.style.display = l3 ? "" : "none";
+  const W = viewW(), H = window.innerHeight;
+  renderer.setSize(W, H);
+  camera.aspect = W / H; camera.updateProjectionMatrix();
+  insetShow.style.right = `${(l3 ? SIDE_W : 0) + INSET_M}px`;
+}
 
 // Training: break the tether. B: the weak link at the KCU; Shift+B: a rupture
 // somewhere along the line (the kite carries the piece above it off).
@@ -824,16 +835,11 @@ function keyNote(key, text) {
   clearTimeout(keyNoteTimer); keyNoteTimer = setTimeout(() => { keyNoteEl.style.opacity = 0; }, 1500);
 }
 function setLayer(n) {
-  // details and plots open on entering layer 3 and close on leaving it;
-  // between 1 and 2, F and O stay as the player set them
-  if ((n >= 3) !== (infoLayer >= 3)) {
-    detailsOn = plotOn = powerOn = n >= 3;
-    details.style.display = detailsOn ? "" : "none";
-  }
   infoLayer = n;
   try { localStorage.setItem(LAYER_KEY, String(n)); } catch (e) { /* storage off */ }
+  layoutView();                                        // layer 3 opens the sidebar
 }
-let detailsOn = infoLayer >= 3;
+let detailsOn = false;                                 // the old details panel: off; its content moves into the sidebar's tabs
 const run = { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0, refValid: 0, refOpen: 0, refT0: null, breakWhat: "", breakDetail: "" };
 const details = document.getElementById("details"), results = document.getElementById("results");
 details.style.display = detailsOn ? "" : "none";
@@ -1288,10 +1294,34 @@ insetShow.addEventListener("mousedown", (e) => e.preventDefault());
 insetShow.addEventListener("click", () => { insetView = 0; });
 insetShow.style.top = `${INSET_M}px`; insetShow.style.right = `${INSET_M}px`;
 document.body.insertBefore(insetShow, document.getElementById("results"));
+// The layer-3 sidebar: five tabs (Winch, Kite, Cycle, Wind, View); a click or Tab
+// switches them (Shift+Tab back); the last one is remembered.
+const sideEl = document.getElementById("side");
+const SIDE_TABS = ["winch", "kite", "cycle", "wind", "view"], TAB_KEY = "awesim-tab";
+let sideTab = "winch";
+try { const t = localStorage.getItem(TAB_KEY); if (SIDE_TABS.includes(t)) sideTab = t; } catch (e) { /* storage off */ }
+function setTab(t) {
+  sideTab = t;
+  sideEl.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
+  sideEl.querySelectorAll("section").forEach((sec) => { sec.style.display = sec.dataset.tab === t ? "" : "none"; });
+  try { localStorage.setItem(TAB_KEY, t); } catch (e) { /* storage off */ }
+}
+sideEl.querySelectorAll(".tabs button").forEach((b) => {
+  b.tabIndex = -1;
+  b.addEventListener("mousedown", (e) => e.preventDefault());   // no focus, or Space would press it
+  b.addEventListener("click", () => setTab(b.dataset.tab));
+});
+setTab(sideTab);
+layoutView();
 // the picture in CSS px from the top-left: small top-right under its tab, or enlarged and centred (same shape)
+// (at layer 3 in the view left of the sidebar, small at 85 %, as layer 2)
+const insetScale = () => infoLayer >= 3 ? 0.85 : 1;
 function insetRect() {
-  const W = window.innerWidth, H = window.innerHeight;
-  if (!insetBig) return { left: W - INSET_W - INSET_M - INSET_FRAME, top: INSET_M + INSET_TAB + INSET_FRAME, w: INSET_W, h: INSET_H };
+  const W = viewW(), H = window.innerHeight;
+  if (!insetBig) {
+    const w = Math.round(INSET_W * insetScale()), h = Math.round(INSET_H * insetScale());
+    return { left: W - w - INSET_M - INSET_FRAME, top: INSET_M + INSET_TAB + INSET_FRAME, w, h };
+  }
   let w = INSET_BIG * W, h = w * INSET_H / INSET_W;
   if (h > INSET_BIG * H) { h = INSET_BIG * H; w = h * INSET_W / INSET_H; }
   w = Math.round(w); h = Math.round(h);
@@ -1313,7 +1343,7 @@ function renderInset() {
   if (insetCam.fov !== v.fov) { insetCam.fov = v.fov; insetCam.updateProjectionMatrix(); }
   insetCam.position.copy(groundStation.localToWorld(v.pos.clone()));
   insetCam.up.set(0, 0, 1); insetCam.lookAt(groundStation.localToWorld(v.at.clone()));
-  const W = window.innerWidth, H = window.innerHeight, y = H - r.top - r.h;   // the viewport's y counts from the bottom
+  const W = viewW(), H = window.innerHeight, y = H - r.top - r.h;   // the viewport's y counts from the bottom
   renderer.setScissorTest(true);
   renderer.setViewport(r.left, y, r.w, r.h); renderer.setScissor(r.left, y, r.w, r.h);
   renderer.render(scene, insetCam);
@@ -1423,12 +1453,12 @@ function frame(now) {
 // optimum's mean operating points (rings), and the drum's recent path with the
 // operating point now. F hides it, V switches the reel-in strategy.
 const plotEl = document.getElementById("winchplot");
-let plotOn = infoLayer >= 3;                          // the winch plot: F, or info layer 3
+let plotOn = false;                                    // the old winch plot: F (layers 1 and 2; layer 3 has the sidebar)
 const PLOT_TRAIL_TIME = 20, PLOT_TRAIL_DT = 0.1;       // [s] path shown, [s] between its points
 const plotTrail = [];
 let plotTrailT = -Infinity;
 function updateWinchPlot(o) {
-  const show = plotOn && !inMenu && sim.cmd.winchMode === "auto";
+  const show = plotOn && infoLayer < 3 && !inMenu && sim.cmd.winchMode === "auto";
   plotEl.style.display = show ? "" : "none";
   if (!show) return;
   if (o.t < plotTrailT) plotTrail.length = 0;          // relaunched
@@ -1489,13 +1519,13 @@ function updateWinchPlot(o) {
 // behind it, faint. Lines: the cycle's net mean so far (solid) and AWETrim's
 // optimum at the wind (dashed). E hides it.
 const powerEl = document.getElementById("powerplot");
-let powerOn = infoLayer >= 3;                         // E, or info layer 3
+let powerOn = false;                                   // the old power plot: O (layers 1 and 2)
 const POWER_DT = 0.1;                                  // [s] between trace points
 let powerCur = [], powerPrev = [], powerRef = null, powerT0 = null, powerLastT = -Infinity;
 let powerInAt = null, powerPrevInAt = null, powerPrevMean = null;
 function updatePowerPlot(o) {
   const cy = o.cycle;
-  const show = powerOn && !inMenu && !!cy;
+  const show = powerOn && infoLayer < 3 && !inMenu && !!cy;
   powerEl.style.display = show ? "" : "none";
   if (!show) return;
   if (cy !== powerRef || o.t < powerLastT) {          // new flight
@@ -1948,7 +1978,7 @@ function updateLayer2(o) {
   const gs = more && !detailsOn;
   l2Gs.style.display = gs ? "" : "none";
   if (gs) {
-    const top = insetView >= 0 ? INSET_M + INSET_TAB + INSET_FRAME + INSET_H + 3 + 1 + 6 : INSET_M + INSET_TAB + 6;
+    const top = insetView >= 0 ? INSET_M + INSET_TAB + INSET_FRAME + Math.round(INSET_H * insetScale()) + 3 + 1 + 6 : INSET_M + INSET_TAB + 6;
     if (l2Gs.dataset.top !== String(top)) { l2Gs.style.top = top + "px"; l2Gs.dataset.top = top; }
     l2Reel.bar.set(o.vWinch); l2Reel.set(signedFix(o.vWinch, 1));
     const [lIn, lOut] = switchLengths();
