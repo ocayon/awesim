@@ -734,20 +734,20 @@ window.addEventListener("keydown", (e) => {
     case "p": if (!run.over) paused = !paused; break;
     case "escape": showMenu(); break;
     case "+": case "=": case "-": case "_":
-      if (runLength > 0) { toast("Wind is fixed in a timed run<small>set it in the menu</small>"); break; }
+      if (runLength > 0) { keyNote(e.key === "-" || e.key === "_" ? "−" : "+", "Wind fixed in a timed run"); break; }
       sim.cmd.windRef = Math.min(Math.max(sim.cmd.windRef + (e.key === "+" || e.key === "=" ? 1 : -1), 2), 20); break;
     case "tab": detailsOn = !detailsOn; details.style.display = detailsOn ? "" : "none"; break;
     case "r": relaunch(); break;
     case "c": camMode = (camMode + 1) % CAM_MODES.length; orbit.enabled = CAM_MODES[camMode] === "orbit"; firstFrame = true; orbitInit = false; break;
     case "k": sim.cmd.rateScale = sim.cmd.rateScale === 1 ? 3 : 1; break;
     case "v": pump.inMode = pump.inMode === "speed" ? "force" : "speed";
-      toast(`Reel-in: constant ${pump.inMode === "speed" ? "speed" : "force"}<small>V to switch</small>`, 3); break;
+      keyNote("V", `Reel-in at constant ${pump.inMode === "speed" ? "speed" : "force"}`); break;
     case "f": plotOn = !plotOn; break;
     case "o": powerOn = !powerOn; break;              // (not E: the aircraft's rudder in Hard is Q/E)
-    case "g": ghostOn = !ghostOn; toast(ghostOn ? "Ghost on<small>the optimal cycle (AWETrim)</small>" : "Ghost off", 3); break;
+    case "g": ghostOn = !ghostOn; keyNote("G", ghostOn ? "Ghost on" : "Ghost off"); break;
     case "i": insetView = insetView + 1 < INSET_VIEWS.length ? insetView + 1 : -1;   // view 1 -> view 2 -> off -> view 1
       if (insetView < 0) insetBig = false; break;
-    case "l": setLayer(infoLayer % 3 + 1); toast(`Info layer ${infoLayer} of 3`, 1.5); break;
+    case "l": setLayer(infoLayer % 3 + 1); keyNote("L", `Info ${infoLayer} of 3`); break;
     case "h": setHelpOpen(!helpOpen); break;
   }
 });
@@ -805,14 +805,23 @@ const OVERLOAD_TRIP = 1.1;                                                     /
 // Easy is for learning the cycle: overloads only warn there (strikes in Hard).
 let runLength = 300;                                   // [s]; 0 = free flight
 // Information layers: 1 = the essentials, 2 = the whole HUD, 3 = also the
-// details and both plots. L or the HUD's button cycles them; remembered.
+// details and both plots. L or the Info button cycles them; remembered.
 const LAYER_KEY = "awesim-layer";
 let infoLayer = 1;
 try { const v = +localStorage.getItem(LAYER_KEY); if (v >= 1 && v <= 3) infoLayer = v; } catch (e) { /* storage off */ }
-const layerBtn = document.getElementById("hud-more");
-layerBtn.textContent = infoLayer < 3 ? "more (L)" : "less (L)";
-layerBtn.addEventListener("mousedown", (e) => e.preventDefault());   // no focus, or Space would press it
-layerBtn.addEventListener("click", () => setLayer(infoLayer % 3 + 1));
+// "Info [L]  Help [H]", floating above the strip at the right; the buttons take
+// no focus, or Space would press them
+const infoBtn = document.getElementById("btn-info"), helpBtn = document.getElementById("btn-help");
+for (const b of [infoBtn, helpBtn]) b.addEventListener("mousedown", (e) => e.preventDefault());
+infoBtn.addEventListener("click", () => { setLayer(infoLayer % 3 + 1); keyNote("L", `Info ${infoLayer} of 3`); });
+helpBtn.addEventListener("click", () => setHelpOpen(!helpOpen));
+// Key feedback: a keycap and a word to the left of Info and Help for 1.5 s (not on the message line)
+const keyNoteEl = document.getElementById("keynote");
+let keyNoteTimer = null;
+function keyNote(key, text) {
+  keyNoteEl.innerHTML = `${keycap(key)}<span>${text}</span>`; keyNoteEl.style.opacity = 1;
+  clearTimeout(keyNoteTimer); keyNoteTimer = setTimeout(() => { keyNoteEl.style.opacity = 0; }, 1500);
+}
 function setLayer(n) {
   // details and plots open on entering layer 3 and close on leaving it;
   // between 1 and 2, Tab, F and E stay as the player set them
@@ -822,17 +831,11 @@ function setLayer(n) {
   }
   infoLayer = n;
   try { localStorage.setItem(LAYER_KEY, String(n)); } catch (e) { /* storage off */ }
-  layerBtn.textContent = n < 3 ? "more (L)" : "less (L)";
 }
 let detailsOn = infoLayer >= 3;
 const run = { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0, optPct: null, breakWhat: "", breakDetail: "" };
-const details = document.getElementById("details"), toastEl = document.getElementById("toast"), results = document.getElementById("results");
+const details = document.getElementById("details"), results = document.getElementById("results");
 details.style.display = detailsOn ? "" : "none";
-let toastTimer = null;
-function toast(html, seconds = 6) {
-  toastEl.innerHTML = html; toastEl.style.opacity = 1;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { toastEl.style.opacity = 0; }, seconds * 1000);
-}
 // Messages for the message line (drawn by updateMessages, further down; here
 // because a run's start already posts one).
 const ICON_CAUTION = `<svg width="20" height="18" viewBox="0 0 20 18"><path d="M10 1.5 L19 17 H1 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><rect x="9" y="6.5" width="2" height="5.5" fill="currentColor"/><rect x="9" y="13.3" width="2" height="2" fill="currentColor"/></svg>`;
@@ -857,7 +860,7 @@ function postEvent(side, m, seconds) { events[side] = { ...m, left: seconds }; }
 function hideResults() { results.style.display = "none"; }
 function resetRun() {
   Object.assign(run, { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0, optPct: null, breakWhat: "", breakDetail: "" });
-  hideResults(); toastEl.style.opacity = 0;
+  hideResults();
   events.L = events.R = shown.L = shown.R = null;      // a new run starts with a clear message line
 }
 function updateRun(o, dtSim) {
@@ -965,15 +968,13 @@ if (PLANE) {
 }
 HELP.auto = `<b>AUTOPILOT</b> · it flies AWETrim's optimal cycle (the ghost) by itself: path following after awes-dynamics, the optimum's reel-in tension and depower<br>
 <b>←/→</b> correct the steering &nbsp; <b>F</b> winch plot &nbsp; <b>O</b> power plot &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost &nbsp; <b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>I</b> drum view &nbsp; <b>L</b> info layers &nbsp; <b>H</b> hide keys &nbsp; <b>Esc</b> menu`;
-// The keys: a small "keys (H)" tag, opened by H or a click.
-const helpEl = document.getElementById("help"), helpKeys = document.getElementById("help-keys"), helpTag = document.getElementById("help-tag");
+// The keys: a list opened by H or the Help button.
+const helpEl = document.getElementById("help"), helpKeys = document.getElementById("help-keys");
 let helpOpen = false;
-helpTag.addEventListener("mousedown", (e) => e.preventDefault());   // no focus, or Space would press it
-helpTag.addEventListener("click", () => setHelpOpen(!helpOpen));
 function setHelpOpen(on) {
   helpOpen = on;
-  helpEl.classList.toggle("collapsed", !on);
-  helpTag.textContent = on ? "hide keys (H)" : "keys (H)";
+  helpEl.style.display = on ? "" : "none";
+  helpBtn.classList.toggle("on", on);
 }
 const MODE_TEXT = {
   auto: "<b>Autopilot</b>: the kite flies AWETrim's optimal cycle at the wind (the ghost's path) by itself: gain-scheduled LQR path following on the tether sphere with curvature feedforward (awes-dynamics' V3 path-following controller), the course rate turned into steering through AWETrim's turn-rate law. Reel-out: Easy's winch and depower, one figure-eight more or less to end near the optimum's reel-out length. Reel-in: the drum holds the optimum's tension along the path, the KCU its depower. Starts in flight. <b>←/→</b> correct the steering.",
@@ -1225,9 +1226,11 @@ const basis = new THREE.Matrix4();
 const FRD_TO_SHAPE = new THREE.Quaternion(0, 1, 0, 0);   // pi about y: (x, y, z) -> (-x, y, -z)
 
 // ground-station inset: the scene rendered again from a fixed camera into a small top-right box,
-// or enlarged into a centred one. I cycles view 1 -> view 2 -> off; buttons on the frame do the
-// same with the mouse, and a small tag brings it back when hidden.
-const INSET_W = 256, INSET_H = 160, INSET_M = 10;                    // [CSS px] size and margin
+// or enlarged into a centred one. I cycles view 1 -> view 2 -> off. A white frame around the
+// picture; a "Drum [1] [2]" tab on its top edge picks the view, enlarge and close sit in the
+// picture's bottom-right corner; a "Drum [I]" tab brings it back when hidden.
+const INSET_W = 224, INSET_H = 119, INSET_M = 10;                    // [CSS px] picture size and margin
+const INSET_FRAME = 4, INSET_TAB = 24;                               // [CSS px] frame (3 padding + 1 line), tab height
 const INSET_BIG = 0.6;                                               // enlarged: this share of the window
 const INSET_VIEWS = [                                                // ground-station frame [m]
   { name: "drum view 1", pos: new THREE.Vector3(2.6, -2.0, 1.6), at: new THREE.Vector3(DRUM_X + 0.2, -0.1, DRUM_Z - 0.25), fov: 38 },
@@ -1237,31 +1240,36 @@ let insetView = 0, insetBig = false;                                 // index in
 const insetCam = new THREE.PerspectiveCamera(38, INSET_W / INSET_H, 0.05, 500);
 // the frame lets clicks through to the game; only its buttons take them
 const insetFrame = document.createElement("div");
-insetFrame.style.cssText = "position:absolute; border:1px solid rgba(232,240,246,0.6); pointer-events:none; font:12px system-ui,sans-serif; color:#e8f0f6;";
-const insetLabel = document.createElement("span");
-insetLabel.style.cssText = "position:absolute; left:6px; top:4px; text-shadow:0 0 3px #000";
-const insetBar = document.createElement("div");
-insetBar.style.cssText = "position:absolute; right:4px; bottom:4px; display:flex; gap:4px;";
+insetFrame.className = "inset-frame";
 function insetButton(text, title, onClick) {
   const b = document.createElement("button");
-  b.className = "inset-btn"; b.textContent = text; b.title = title; b.tabIndex = -1;
+  b.className = "ib"; b.textContent = text; b.title = title; b.tabIndex = -1;
   b.addEventListener("mousedown", (e) => e.preventDefault());       // no focus, or Space would press it
   b.addEventListener("click", onClick);
   return b;
 }
+const insetTab = document.createElement("div");
+insetTab.className = "itab"; insetTab.innerHTML = "<span>Drum</span>";
 const insetViewBtns = INSET_VIEWS.map((v, i) => insetButton(String(i + 1), v.name, () => { insetView = i; }));
+insetTab.append(...insetViewBtns);
+const insetBar = document.createElement("div");
+insetBar.className = "inset-bts";
 const insetBigBtn = insetButton("⤢", "enlarge", () => { insetBig = !insetBig; });
 const insetHideBtn = insetButton("✕", "hide (I)", () => { insetView = -1; insetBig = false; });
-insetBar.append(...insetViewBtns, insetBigBtn, insetHideBtn);
-insetFrame.append(insetLabel, insetBar);
+insetBar.append(insetBigBtn, insetHideBtn);
+insetFrame.append(insetTab, insetBar);
 document.body.appendChild(insetFrame);
-const insetShow = insetButton("drum view (I)", "show the ground-station view", () => { insetView = 0; });
-insetShow.style.cssText = `position:absolute; top:${INSET_M}px; right:${INSET_M}px;`;
+const insetShow = document.createElement("button");
+insetShow.className = "itab alone"; insetShow.tabIndex = -1; insetShow.title = "show the ground-station view";
+insetShow.innerHTML = `<span>Drum</span>${keycap("I")}`;
+insetShow.addEventListener("mousedown", (e) => e.preventDefault());
+insetShow.addEventListener("click", () => { insetView = 0; });
+insetShow.style.top = `${INSET_M}px`; insetShow.style.right = `${INSET_M}px`;
 document.body.appendChild(insetShow);
-// the box in CSS px from the top-left: small top-right, or enlarged and centred (same 16:10 shape)
+// the picture in CSS px from the top-left: small top-right under its tab, or enlarged and centred (same shape)
 function insetRect() {
   const W = window.innerWidth, H = window.innerHeight;
-  if (!insetBig) return { left: W - INSET_W - INSET_M, top: INSET_M, w: INSET_W, h: INSET_H };
+  if (!insetBig) return { left: W - INSET_W - INSET_M - INSET_FRAME, top: INSET_M + INSET_TAB + INSET_FRAME, w: INSET_W, h: INSET_H };
   let w = INSET_BIG * W, h = w * INSET_H / INSET_W;
   if (h > INSET_BIG * H) { h = INSET_BIG * H; w = h * INSET_W / INSET_H; }
   w = Math.round(w); h = Math.round(h);
@@ -1274,10 +1282,11 @@ function renderInset() {
   insetShow.style.display = insetView < 0 && !detailsOn ? "" : "none";
   if (!on) return;
   const v = INSET_VIEWS[insetView], r = insetRect();
-  Object.assign(insetFrame.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.w}px`, height: `${r.h}px`,
-                                    boxShadow: insetBig ? "0 4px 30px rgba(0,0,0,0.5)" : "none" });
-  insetLabel.textContent = v.name;
-  insetViewBtns.forEach((b, i) => b.classList.toggle("sel", i === insetView));
+  // the frame: a 3 px white border round the picture (the picture itself is in the canvas
+  // underneath, so the frame has no background) and a 1 px grey ring drawn as a shadow
+  Object.assign(insetFrame.style, { left: `${r.left - 3}px`, top: `${r.top - 3}px`, width: `${r.w}px`, height: `${r.h}px`,
+                                    boxShadow: "0 0 0 1px var(--b-field-line)" + (insetBig ? ", 0 4px 30px rgba(0,0,0,0.5)" : "") });
+  insetViewBtns.forEach((b, i) => b.classList.toggle("on", i === insetView));
   insetBigBtn.textContent = insetBig ? "⤡" : "⤢"; insetBigBtn.title = insetBig ? "smaller" : "enlarge";
   if (insetCam.fov !== v.fov) { insetCam.fov = v.fov; insetCam.updateProjectionMatrix(); }
   insetCam.position.copy(groundStation.localToWorld(v.pos.clone()));
@@ -1521,7 +1530,7 @@ function updatePowerPlot(o) {
 }
 
 // ---------------- HUD ----------------
-const hud = document.getElementById("hud-lines"), status = document.getElementById("status");
+const hud = document.getElementById("hud-lines"), hudBox = document.getElementById("hud"), status = document.getElementById("status");
 function bar(x, lo, hi, centred) {
   const f = Math.min(Math.max((x - lo) / (hi - lo), 0), 1);
   const style = centred ? `left:${Math.min(f, 0.5) * 100}%;width:${Math.abs(f - 0.5) * 100}%` : `left:0;width:${f * 100}%`;
@@ -1654,12 +1663,11 @@ function tetherLine(o) {
 }
 // a HUD line: the label in a fixed-width column (.k), so the values line up in a proportional font
 function row(label, value) { return `<span class="k">${label}</span>${value}`; }
-// the autopilot sign under the pill: only while it flies the kite (the dot stands still when paused)
-const autopilotEl = document.getElementById("autopilot");
+// the "Autopilot" tag after the phase word on the strip: only while it flies the kite
+const autopilotEl = document.getElementById("ap-tag");
 function updateAutopilotSign(o) {
   const on = autopilot && !inMenu && !run.over && !o.crashed && o.broken === null;
   autopilotEl.style.display = on ? "" : "none";
-  autopilotEl.className = paused ? "paused" : "";
 }
 // The status strip (06): readouts along the bottom. Each field is built once;
 // each frame only its number changes. Left: what the kite does now; right:
@@ -1788,6 +1796,7 @@ function updateHud(o) {
     : !o.alphaValid ? `outside ${MODEL === "rom" ? "ROM validity" : "the tables' range"}` : "";
   if (more && note) lines.push(row("note", `<span class="warn">${note}</span>`));
   hud.innerHTML = lines.join("\n");
+  hudBox.style.display = lines.length ? "" : "none";   // Easy, layer 1: nothing left in the panel
 
   if (detailsOn) {
     const aCls = o.stalled ? "bad" : (o.alphaValid ? "ok" : "warn");
