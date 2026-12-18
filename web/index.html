@@ -200,15 +200,6 @@
   #mode-desc b { color: var(--white); }
   #menu-opt b { color: var(--white); }
   .dim { color: var(--dim); }
-  #details { position: absolute; top: 10px; right: 10px; background: var(--panel-bg); color: var(--text); padding: 10px 12px;
-             border-radius: 8px; font-size: 12px; line-height: 1.45; pointer-events: none; white-space: pre; }
-  #plots { position: absolute; bottom: 96px; right: 10px; display: flex; gap: 10px; align-items: flex-end; pointer-events: none; }
-  #winchplot { background: var(--panel-bg); color: var(--text); padding: 8px 10px;
-               border-radius: 8px; font-size: 12px; line-height: 1.5; pointer-events: none; }
-  #powerplot { background: var(--panel-bg); color: var(--text); padding: 8px 10px;
-               border-radius: 8px; font-size: 12px; line-height: 1.5; pointer-events: none; }
-  #powerplot svg text { fill: var(--muted); font: 12px var(--font-ui); }
-  #winchplot svg text { fill: var(--muted); font: 12px var(--font-ui); }
   /* layer 3: a solid sidebar on the right, from the top to the strip; the 3D view shrinks to the space left of it
      (game.js layoutView) and layer 2 shrinks to 85 % beside it */
   #side { position: absolute; top: 0; right: 0; bottom: 48px; width: 380px; box-sizing: border-box; padding: 10px 14px;
@@ -265,7 +256,6 @@
   body.l3 #msgline { right: 380px; }
   body.l3 #keys-float { right: 394px; }
   body.l3 #status { left: calc((100% - 380px) / 2); }
-  body.l3 #plots { display: none; }
   #results { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--overlay-bg-light);
              font-family: var(--font-ui); color: var(--text-bright); pointer-events: none; }
   #results .card { background: var(--card-bg-strong); border-radius: 14px; padding: 26px 34px; min-width: 460px; text-align: center; }
@@ -304,7 +294,6 @@
   </div>
   <div class="note">Reel out flying figure-eights, then climb and reel in. Don't pay out the whole tether: it snaps. Score: the net energy of full pumping cycles (50 m stroke or more). In Hard, three strikes (overload or overspeed) end the run.</div>
 </div></div>
-<div id="details" style="display:none"></div>
 <div id="side" style="display:none">
   <div class="tabs"><button data-tab="winch">Winch</button><button data-tab="kite">Kite</button><button data-tab="cycle">Cycle</button><button data-tab="wind">Wind</button><button data-tab="view">View</button><span class="kc"><span>Tab</span></span></div>
   <section data-tab="winch"><h3>Winch</h3></section>
@@ -313,7 +302,6 @@
   <section data-tab="wind"><h3>Wind</h3></section>
   <section data-tab="view"><h3>View</h3></section>
 </div>
-<div id="plots"><div id="powerplot" style="display:none"></div><div id="winchplot" style="display:none"></div></div>
 <div id="results" style="display:none"></div>
 <div id="msgline" style="display:none"><div id="msg-l"></div><div id="msg-r"></div></div>
 <div id="strip">
