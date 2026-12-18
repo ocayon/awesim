@@ -127,11 +127,11 @@
   #ap-tag { font: 500 13px var(--font-b); color: var(--b-label); border: 1px solid var(--b-field-line); border-radius: 2px; padding: 2px 5px; }
   /* the drum inset: white frame and grey ring round the picture, a "Drum [1] [2]" tab on its top edge */
   .inset-frame { position: absolute; border: 3px solid #fff; pointer-events: none; }
-  .itab { position: absolute; right: -4px; bottom: calc(100% + 3px); height: 24px; box-sizing: border-box; display: flex; align-items: center;
-          gap: 4px; padding: 0 3px 0 8px; background: var(--b-strip); border: 1px solid var(--b-field-line); border-bottom: none;
+  .itab { position: absolute; right: -4px; bottom: calc(100% + 3px); height: 32px; box-sizing: border-box; display: flex; align-items: center;
+          gap: 6px; padding: 0 7px 0 10px; background: var(--b-strip); border: 1px solid var(--b-field-line); border-bottom: none;
           font: 500 15px var(--font-b); color: var(--b-label); pointer-events: auto; }
   .itab > span:first-child { margin-right: 4px; }
-  .itab.alone { bottom: auto; border-bottom: 1px solid var(--b-field-line); height: 26px; cursor: pointer; padding-right: 6px; }
+  .itab.alone { bottom: auto; border-bottom: 1px solid var(--b-field-line); cursor: pointer; }
   .inset-bts { position: absolute; right: 4px; bottom: 4px; display: flex; gap: 4px; }
   .ib { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 4px; box-sizing: border-box;
         font: 600 13px var(--font-b); color: var(--b-ink); background: #fff; border: 1px solid var(--b-field-line); border-radius: 3px;
@@ -261,7 +261,7 @@
   <div class="gap"></div>
 </div>
 <div id="help" style="display:none"><div id="help-keys"></div></div>
-<div id="keys-float"><span id="keynote"></span><button id="btn-info" tabindex="-1" title="information layers (L)">Info <span class="kc"><span>L</span></span></button><button id="btn-help" tabindex="-1" title="all keys (H)">Help <span class="kc"><span>H</span></span></button></div>
+<div id="keys-float"><span id="keynote"></span><button id="btn-info" tabindex="-1" title="information layers (L, or 1 / 2 / 3)">Info <span class="kc"><span>L</span></span></button><button id="btn-help" tabindex="-1" title="all keys (H)">Help <span class="kc"><span>H</span></span></button></div>
 <script src="kites/v3.js"></script>
 <script src="kites/ap2.js"></script>
 <script src="kites/megawes.js"></script>

@@ -736,7 +736,7 @@ window.addEventListener("keydown", (e) => {
     case "+": case "=": case "-": case "_":
       if (runLength > 0) { keyNote(e.key === "-" || e.key === "_" ? "−" : "+", "Wind fixed in a timed run"); break; }
       sim.cmd.windRef = Math.min(Math.max(sim.cmd.windRef + (e.key === "+" || e.key === "=" ? 1 : -1), 2), 20); break;
-    case "tab": detailsOn = !detailsOn; details.style.display = detailsOn ? "" : "none"; break;
+    case "tab": break;                                 // switches the layer-3 tabs once the sidebar exists (06 step 19)
     case "r": relaunch(); break;
     case "c": camMode = (camMode + 1) % CAM_MODES.length; orbit.enabled = CAM_MODES[camMode] === "orbit"; firstFrame = true; orbitInit = false; break;
     case "k": sim.cmd.rateScale = sim.cmd.rateScale === 1 ? 3 : 1; break;
@@ -745,9 +745,10 @@ window.addEventListener("keydown", (e) => {
     case "f": plotOn = !plotOn; break;
     case "o": powerOn = !powerOn; break;              // (not E: the aircraft's rudder in Hard is Q/E)
     case "g": ghostOn = !ghostOn; keyNote("G", ghostOn ? "Ghost on" : "Ghost off"); break;
-    case "i": insetView = insetView + 1 < INSET_VIEWS.length ? insetView + 1 : -1;   // view 1 -> view 2 -> off -> view 1
+    case "i": insetView = insetView + 1 < insetViews.length ? insetView + 1 : -1;   // on -> off (with view 2: 1 -> 2 -> off)
       if (insetView < 0) insetBig = false; break;
     case "l": setLayer(infoLayer % 3 + 1); keyNote("L", `Info ${infoLayer} of 3`); break;
+    case "1": case "2": case "3": setLayer(+e.key); keyNote(e.key, `Info ${infoLayer} of 3`); break;   // straight to a layer
     case "h": setHelpOpen(!helpOpen); break;
   }
 });
@@ -824,7 +825,7 @@ function keyNote(key, text) {
 }
 function setLayer(n) {
   // details and plots open on entering layer 3 and close on leaving it;
-  // between 1 and 2, Tab, F and E stay as the player set them
+  // between 1 and 2, F and O stay as the player set them
   if ((n >= 3) !== (infoLayer >= 3)) {
     detailsOn = plotOn = powerOn = n >= 3;
     details.style.display = detailsOn ? "" : "none";
@@ -970,21 +971,21 @@ let menuWind = PLANE_TEXT ? PLANE_TEXT.windDefault : 8;
 const HELP = {
   easy: `<b>EASY</b> · automatic winch and depower<br>
 <b>←/→</b> or <b>A/D</b> steer &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>V</b> reel-in at constant force / speed &nbsp; <b>F</b> winch plot &nbsp; <b>O</b> power plot<br>
-<b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>I</b> drum view &nbsp; <b>L</b> info layers &nbsp; <b>H</b> hide keys &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
+<b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>I</b> drum view &nbsp; <b>L</b> or <b>1/2/3</b> info layer &nbsp; <b>H</b> hide keys &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
   hard: `<b>HARD</b> · automatic winch, manual depower<br>
 <b>←/→</b> or <b>A/D</b> steer &nbsp; <b>↑/↓</b> power / depower &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>V</b> reel-in at constant force / speed &nbsp; <b>F</b> winch plot &nbsp; <b>O</b> power plot<br>
-<b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>I</b> drum view &nbsp; <b>L</b> info layers &nbsp; <b>H</b> hide keys &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
+<b>B</b> / <b>Shift+B</b> break the tether (training) &nbsp; <b>G</b> ghost (optimum) &nbsp; <b>C</b> camera &nbsp; <b>K</b> KCU speed ×1/×3 &nbsp; <b>P</b> pause &nbsp; <b>R</b> relaunch &nbsp; <b>I</b> drum view &nbsp; <b>L</b> or <b>1/2/3</b> info layer &nbsp; <b>H</b> hide keys &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`,
 };
 if (PLANE) {
   HELP.easy = `<b>${PLANE_TEXT.short} · EASY</b> · attitude assist: you command the turn, it holds the angle of attack (lower on the reel-in)<br>
 <b>←/→</b> or <b>A/D</b> turn (as seen from the ground) &nbsp; hold <b>Space</b> reel in, release to reel out &nbsp; <b>W/S</b> more / less (this phase) &nbsp; <b>F</b> winch plot &nbsp; <b>O</b> power plot<br>
-<b>Tab</b> details &nbsp; <b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>I</b> drum view &nbsp; <b>L</b> info layers &nbsp; <b>H</b> hide keys &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`;
+<b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>I</b> drum view &nbsp; <b>L</b> or <b>1/2/3</b> info layer &nbsp; <b>H</b> hide keys &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`;
   HELP.hard = `<b>${PLANE_TEXT.short} · HARD</b> · direct surfaces, no assist<br>
 <b>←/→</b> aileron &nbsp; <b>↑/↓</b> elevator trim (more / less angle of attack, stays) &nbsp; <b>Q/E</b> rudder &nbsp; hold <b>Space</b> reel in &nbsp; <b>W/S</b> more / less &nbsp; <b>F</b> winch plot &nbsp; <b>O</b> power plot<br>
-<b>Tab</b> details &nbsp; <b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>I</b> drum view &nbsp; <b>L</b> info layers &nbsp; <b>H</b> hide keys &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`;
+<b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>I</b> drum view &nbsp; <b>L</b> or <b>1/2/3</b> info layer &nbsp; <b>H</b> hide keys &nbsp; <b>Esc</b> menu &nbsp; <b>+/−</b> wind (free flight)`;
 }
 HELP.auto = `<b>AUTOPILOT</b> · it flies AWETrim's optimal cycle (the ghost) by itself: path following after awes-dynamics, the optimum's reel-in tension and depower<br>
-<b>←/→</b> correct the steering &nbsp; <b>F</b> winch plot &nbsp; <b>O</b> power plot &nbsp; <b>Tab</b> details &nbsp; <b>G</b> ghost &nbsp; <b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>I</b> drum view &nbsp; <b>L</b> info layers &nbsp; <b>H</b> hide keys &nbsp; <b>Esc</b> menu`;
+<b>←/→</b> correct the steering &nbsp; <b>F</b> winch plot &nbsp; <b>O</b> power plot &nbsp; <b>G</b> ghost &nbsp; <b>C</b> camera &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart &nbsp; <b>I</b> drum view &nbsp; <b>L</b> or <b>1/2/3</b> info layer &nbsp; <b>H</b> hide keys &nbsp; <b>Esc</b> menu`;
 // The keys: a list opened by H or the Help button.
 const helpEl = document.getElementById("help"), helpKeys = document.getElementById("help-keys");
 let helpOpen = false;
@@ -1243,17 +1244,20 @@ const basis = new THREE.Matrix4();
 const FRD_TO_SHAPE = new THREE.Quaternion(0, 1, 0, 0);   // pi about y: (x, y, z) -> (-x, y, -z)
 
 // ground-station inset: the scene rendered again from a fixed camera into a small top-right box,
-// or enlarged into a centred one. I cycles view 1 -> view 2 -> off. A white frame around the
-// picture; a "Drum [1] [2]" tab on its top edge picks the view, enlarge and close sit in the
-// picture's bottom-right corner; a "Drum [I]" tab brings it back when hidden.
+// or enlarged into a centred one. I shows and hides it. A white frame around the picture, a
+// "Drum [I]" tab on its top edge; enlarge and close sit in the picture's bottom-right corner;
+// the same tab alone brings it back when hidden. A second view (from inside the housing) is
+// off for now: DRUM_VIEW_2 = true brings it back, with [1] [2] boxes on the tab and I cycling.
 const INSET_W = 224, INSET_H = 119, INSET_M = 10;                    // [CSS px] picture size and margin
-const INSET_FRAME = 4, INSET_TAB = 24;                               // [CSS px] frame (3 padding + 1 line), tab height
+const INSET_FRAME = 4, INSET_TAB = 32;                               // [CSS px] frame (3 padding + 1 line), tab height
 const INSET_BIG = 0.6;                                               // enlarged: this share of the window
 const INSET_VIEWS = [                                                // ground-station frame [m]
   { name: "drum view 1", pos: new THREE.Vector3(2.6, -2.0, 1.6), at: new THREE.Vector3(DRUM_X + 0.2, -0.1, DRUM_Z - 0.25), fov: 38 },
   { name: "drum view 2", pos: new THREE.Vector3(-0.95, 0.35, 1.75), at: new THREE.Vector3(3, -0.6, 2.6), fov: 70 },
 ];
-let insetView = 0, insetBig = false;                                 // index into INSET_VIEWS, or -1 = off; enlarged
+const DRUM_VIEW_2 = false;
+const insetViews = DRUM_VIEW_2 ? INSET_VIEWS : INSET_VIEWS.slice(0, 1);
+let insetView = 0, insetBig = false;                                 // index into insetViews, or -1 = off; enlarged
 const insetCam = new THREE.PerspectiveCamera(38, INSET_W / INSET_H, 0.05, 500);
 // the frame lets clicks through to the game; only its buttons take them
 const insetFrame = document.createElement("div");
@@ -1267,22 +1271,23 @@ function insetButton(text, title, onClick) {
 }
 const insetTab = document.createElement("div");
 insetTab.className = "itab"; insetTab.innerHTML = "<span>Drum</span>";
-const insetViewBtns = INSET_VIEWS.map((v, i) => insetButton(String(i + 1), v.name, () => { insetView = i; }));
-insetTab.append(...insetViewBtns);
+const insetViewBtns = insetViews.length > 1 ? insetViews.map((v, i) => insetButton(String(i + 1), v.name, () => { insetView = i; })) : [];
+if (insetViewBtns.length) insetTab.append(...insetViewBtns);
+else insetTab.insertAdjacentHTML("beforeend", keycap("I"));
 const insetBar = document.createElement("div");
 insetBar.className = "inset-bts";
 const insetBigBtn = insetButton("⤢", "enlarge", () => { insetBig = !insetBig; });
 const insetHideBtn = insetButton("✕", "hide (I)", () => { insetView = -1; insetBig = false; });
 insetBar.append(insetBigBtn, insetHideBtn);
 insetFrame.append(insetTab, insetBar);
-document.body.appendChild(insetFrame);
+document.body.insertBefore(insetFrame, document.getElementById("results"));   // under the end-of-run dimming, like the rest
 const insetShow = document.createElement("button");
 insetShow.className = "itab alone"; insetShow.tabIndex = -1; insetShow.title = "show the ground-station view";
 insetShow.innerHTML = `<span>Drum</span>${keycap("I")}`;
 insetShow.addEventListener("mousedown", (e) => e.preventDefault());
 insetShow.addEventListener("click", () => { insetView = 0; });
 insetShow.style.top = `${INSET_M}px`; insetShow.style.right = `${INSET_M}px`;
-document.body.appendChild(insetShow);
+document.body.insertBefore(insetShow, document.getElementById("results"));
 // the picture in CSS px from the top-left: small top-right under its tab, or enlarged and centred (same shape)
 function insetRect() {
   const W = window.innerWidth, H = window.innerHeight;
@@ -1298,7 +1303,7 @@ function renderInset() {
   insetFrame.style.display = on ? "" : "none";
   insetShow.style.display = insetView < 0 && !detailsOn ? "" : "none";
   if (!on) return;
-  const v = INSET_VIEWS[insetView], r = insetRect();
+  const v = insetViews[insetView], r = insetRect();
   // the frame: a 3 px white border round the picture (the picture itself is in the canvas
   // underneath, so the frame has no background) and a 1 px grey ring drawn as a shadow
   Object.assign(insetFrame.style, { left: `${r.left - 3}px`, top: `${r.top - 3}px`, width: `${r.w}px`, height: `${r.h}px`,
@@ -1943,7 +1948,7 @@ function updateLayer2(o) {
   const gs = more && !detailsOn;
   l2Gs.style.display = gs ? "" : "none";
   if (gs) {
-    const top = insetView >= 0 ? INSET_M + INSET_TAB + INSET_FRAME + INSET_H + 3 + 1 + 6 : INSET_M + 26 + 6;
+    const top = insetView >= 0 ? INSET_M + INSET_TAB + INSET_FRAME + INSET_H + 3 + 1 + 6 : INSET_M + INSET_TAB + 6;
     if (l2Gs.dataset.top !== String(top)) { l2Gs.style.top = top + "px"; l2Gs.dataset.top = top; }
     l2Reel.bar.set(o.vWinch); l2Reel.set(signedFix(o.vWinch, 1));
     const [lIn, lOut] = switchLengths();
