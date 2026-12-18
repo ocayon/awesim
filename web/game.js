@@ -827,7 +827,7 @@ function setLayer(n) {
   layerBtn.textContent = n < 3 ? "more (L)" : "less (L)";
 }
 let detailsOn = infoLayer >= 3;
-const run = { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0 };
+const run = { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0, optPct: null };
 const details = document.getElementById("details"), toastEl = document.getElementById("toast"), results = document.getElementById("results");
 details.style.display = detailsOn ? "" : "none";
 let toastTimer = null;
@@ -837,7 +837,7 @@ function toast(html, seconds = 6) {
 }
 function hideResults() { results.style.display = "none"; }
 function resetRun() {
-  Object.assign(run, { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0 });
+  Object.assign(run, { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0, optPct: null });
   hideResults(); toastEl.style.opacity = 0;
 }
 function updateRun(o, dtSim) {
@@ -866,6 +866,7 @@ function updateRun(o, dtSim) {
     const c = cy.last;
     // the rest (energy, time, stroke, reel-in cost) is in the details' "last cycle" line
     const Po = optPower();
+    if (c.valid && Po) run.optPct = 100 * c.power / Po;   // the strip's Optimum field: the last valid cycle
     toast(c.valid
       ? `${scored ? `Cycle ${cy.count}` : "Practice cycle"}: <b>${(c.power / 1000).toFixed(2)} kW</b>${Po ? `<small>${(100 * c.power / Po).toFixed(0)} % of optimum</small>` : ""}`
       : `<span class="warn">Cycle not counted</span><small>${c.why}</small>`);
@@ -1353,6 +1354,7 @@ function frame(now) {
   camLight.position.copy(camera.position); camLight.target.position.copy(camLook); camLight.target.updateMatrixWorld();
   updateStreaks(paused ? 0 : elapsed);
   updateHud(o);
+  updatePhaseRing(o, paused || inMenu || run.over ? 0 : elapsed);
   updateWinchPlot(o);
   updatePowerPlot(o);
   renderer.render(scene, camera);
@@ -1560,8 +1562,9 @@ function updatePhase(o) {
   } else if (!easy && !PLANE && ph === "out" && o.up > pump.upOut + DEPOWER_TOL) {
     cls = "soon"; html = `REEL-OUT <small>power up ↑ to the solid mark</small>`;
   }
-  // the autopilot flies: the phase only, no pilot hints
-  if (mode === "auto") { cls = ph; html = ph === "out" ? "REEL-OUT" : "REEL-IN"; }
+  // the strip's ring shows the phase itself; the pill only an instruction (until
+  // the message line takes them), and none for the autopilot
+  if (mode === "auto" || cls === ph) { phaseEl.style.display = "none"; return; }
   phaseEl.className = cls;
   phaseEl.innerHTML = html;
 }
@@ -1596,21 +1599,68 @@ function updateAutopilotSign(o) {
   autopilotEl.style.display = on ? "" : "none";
   autopilotEl.className = paused ? "paused" : "";
 }
+// The status strip (06): readouts along the bottom. Each field is built once;
+// each frame only its number changes. Left: what the kite does now; right:
+// how well you are doing.
+const stripEl = document.getElementById("strip");
+function readout(label, unit, width, right) {
+  const el = document.createElement("div");
+  el.className = "ro";
+  el.innerHTML = `<span class="lab">${label}</span><span class="f" style="min-width:${width}px"><span class="in"><b></b>` +
+                 (unit ? `<span class="u">${unit}</span>` : "") + `</span></span>`;
+  stripEl.insertBefore(el, right ? null : stripEl.querySelector(".gap"));
+  const num = el.querySelector("b");
+  let shown = null;
+  return {
+    el,
+    set(text) { if (text !== shown) { num.textContent = text; shown = text; } },   // touch the page only on a change
+    show(on) { el.style.display = on ? "" : "none"; },
+  };
+}
+const roPower = readout("Power", "kW", 104), roOpt = readout("Optimum", "%", 78, true),
+      roEnergy = readout("Energy", "Wh", 92, true), roTime = readout("Time", "", 74, true);
+function updateStrip(o) {
+  const P = o.power / 1000;
+  roPower.set((P < -0.05 ? "−" : "") + Math.abs(P).toFixed(1));   // a real minus sign, and no "−0.0"
+  roOpt.show(!PLANE);                                    // the aircraft have no optimum
+  roOpt.set(run.optPct === null ? "–" : run.optPct.toFixed(0));
+  const timed = runLength > 0;                           // free flight: no energy score, no clock
+  roEnergy.show(timed); roTime.show(timed);
+  if (timed) { roEnergy.set((o.cycle.energyValid / 3600).toFixed(0)); roTime.set(fmtTime(runLength - o.t)); }
+}
+// The phase indicator on the strip: the word, + (reel-out) or − (reel-in), and
+// the ring's gap turning clockwise on reel-out, anticlockwise on reel-in, at one
+// turn per 2 s whatever the frame rate. Still while paused and with reduced motion.
+const ringGap = document.getElementById("ring-gap"), ringPlus = document.getElementById("ring-plus"),
+      phaseWord = document.getElementById("phase-word");
+const RING_SPEED = 180;                                // [deg/s]
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+let ringAngle = -90;                                   // [deg] the gap's angle; SVG angles turn clockwise (y points down)
+function updatePhaseRing(o, dt) {
+  const out = o.launching || o.phase === "out";        // launching: the tether pays out
+  const word = o.broken !== null ? "Tether broken" : o.launching ? "Launch" : out ? "Reel-out" : "Reel-in";
+  if (phaseWord.textContent !== word) phaseWord.textContent = word;
+  ringPlus.style.display = out ? "" : "none";
+  if (reducedMotion || o.broken !== null) return;
+  ringAngle = (ringAngle + (out ? 1 : -1) * RING_SPEED * dt) % 360;   // angle += direction x speed x time
+  ringGap.setAttribute("transform", `rotate(${ringAngle.toFixed(1)} 16 16)`);
+}
 function updateHud(o) {
   updatePhase(o);
   updateAutopilotSign(o);
+  updateStrip(o);
   const c = DATA.controls, easy = mode !== "hard", cy = o.cycle, pump = sim.cmd.pump;
   const phase = o.broken !== null ? "TETHER BROKEN" : o.launching ? "LAUNCH" : o.phase === "out" ? "REEL-OUT" : "REEL-IN";
-  const clock = runLength > 0 ? `⏱ ${fmtTime(runLength - o.t)}` : "free flight";
   const cycAvg = cy.open ? (o.energy - cy.eStart) / Math.max(o.t - cy.tStart, 1e-6) : null;
   const atLimit = o.vWinch >= DATA.winch.speed_max - 0.05;
-  // layer 1: the essentials (Hard adds the depower, the pilot's job there); layer 2: the rest
+  // The strip (above) carries power now, the optimum, energy and time. Layer 1 keeps
+  // here what has no place on the strip yet (tension, depower in Hard, strikes);
+  // layer 2: the rest
   const more = infoLayer >= 2, auto = mode === "auto";
-  const lines = [
-    more ? `<b>${auto ? "" : mode.toUpperCase() + " · "}${phase}</b>   ${clock}` : clock,
-    row("power", `<b>${(o.power / 1000).toFixed(1)} kW</b>   this cycle ${cycAvg === null ? "—" : (cycAvg / 1000).toFixed(1) + " kW"}`),
-    row(`<span class="${o.overload ? "bad" : ""}">tension</span>`, `${tensionBar(o.T)}${more ? ` ${(o.T / 1000).toFixed(1)} kN` : ""}`),
-  ];
+  const lines = [];
+  if (more) lines.push(`<b>${auto ? "" : mode.toUpperCase() + " · "}${phase}</b>${runLength > 0 ? "" : "   free flight"}`,
+                       row("this cycle", `${cycAvg === null ? "—" : (cycAvg / 1000).toFixed(1) + " kW"}`));
+  lines.push(row(`<span class="${o.overload ? "bad" : ""}">tension</span>`, `${tensionBar(o.T)}${more ? ` ${(o.T / 1000).toFixed(1)} kN` : ""}`));
   const spd = o.overspeed ? ` <span class="bad">OVERSPEED</span>` : atLimit ? ` <span class="warn">at limit</span>` : "";
   if (more) lines.push(row("winch", `${winchBar(o)} ${o.vWinch >= 0 ? " " : ""}${o.vWinch.toFixed(1)} m/s${spd}`));
   if (more || !easy)
@@ -1621,10 +1671,10 @@ function updateHud(o) {
                row("height", `${o.height.toFixed(0)} m   el ${o.elevation.toFixed(0)}°   az ${o.azimuth.toFixed(0)}°`),
                row("wind", `<b>${o.vw.toFixed(1)} m/s</b> at the kite <span class="dim">(${sim.cmd.windRef} m/s at ${WIND_HREF} m)</span>`),
                PLANE ? row("turn", `${o.turnRate.toFixed(2)} rad/s`) : row("steer", bar(o.us, c.steering_range[0], c.steering_range[1], true)));
-  const scoreLine = more || !auto;                     // the autopilot's score: from layer 2
-  if (scoreLine && runLength > 0)
-    lines.push(row("score", `<b>${(cy.energyValid / 3600).toFixed(0)} Wh</b> · ${cy.count} cycle${cy.count === 1 ? "" : "s"}${cy.bestPower > 0 ? ` · best ${(cy.bestPower / 1000).toFixed(1)} kW` : ""}`));
-  else if (scoreLine && cy.last && cy.last.valid)
+  // the energy is on the strip; the cycle count and the best cycle from layer 2
+  if (more && runLength > 0)
+    lines.push(row("cycles", `${cy.count}${cy.bestPower > 0 ? ` · best ${(cy.bestPower / 1000).toFixed(1)} kW` : ""}`));
+  else if (more && cy.last && cy.last.valid)
     lines.push(`<span class="dim">last cycle ${(cy.last.power / 1000).toFixed(1)} kW${pctOpt(cy.last.power)} (practice, not scored)</span>`);
   if (run.strikes) lines.push(row(`<span class="bad">strikes</span>`, `<span class="bad">${strikeDots()}</span>`));
   hud.innerHTML = lines.join("\n");

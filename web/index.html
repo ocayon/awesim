@@ -35,7 +35,27 @@
     --ok: #8fe38f;
     --warn: #ffb347;
     --bad: #ff6b6b;
+
+    /* The new look (06, "B"): light status strip, aviation colour meanings. Not used yet. */
+    --font-b: "Barlow Semi Condensed", system-ui, sans-serif;
+    --b-ink: #1a1d21;          /* numbers and words */
+    --b-strip: #e9ebee;        /* status strip */
+    --b-strip-line: #c9ced3;   /* the strip's top line */
+    --b-page: #f6f7f8;
+    --b-label: #5a616b;        /* labels and units */
+    --b-field-line: #9aa1aa;   /* readout field outline */
+    --b-amber: #f2b233;        /* caution */
+    --b-red: #d6332b;          /* warning */
+    --b-optimum: #c0399a;      /* the optimum, a "fly-to" target */
+    --b-key-base: #a9b0b8;     /* keycap base */
   }
+  /* Barlow Semi Condensed (SIL Open Font License, fonts/OFL.txt), Latin subset, stored locally so it works offline */
+  @font-face { font-family: "Barlow Semi Condensed"; font-weight: 300; font-display: swap;
+               src: url("fonts/barlow-semi-condensed-latin-300.woff2") format("woff2"); }
+  @font-face { font-family: "Barlow Semi Condensed"; font-weight: 500; font-display: swap;
+               src: url("fonts/barlow-semi-condensed-latin-500.woff2") format("woff2"); }
+  @font-face { font-family: "Barlow Semi Condensed"; font-weight: 600; font-display: swap;
+               src: url("fonts/barlow-semi-condensed-latin-600.woff2") format("woff2"); }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--sky); font-family: var(--font-mono); }
   #hud { position: absolute; top: 10px; left: 10px; background: var(--panel-bg); color: var(--text); padding: 10px 12px;
          border-radius: 8px; font: 15px var(--font-ui); font-variant-numeric: tabular-nums; line-height: 1.45; min-width: 300px;
@@ -63,7 +83,22 @@
             pointer-events: none; text-align: center; }
   #status small { display: block; margin-top: 2px; font: 400 15px var(--font-ui); }   /* the action, under the headline */
   #status:empty { display: none; }   /* the dark backing only when there is a message */
-  #help { position: absolute; bottom: 10px; left: 10px; background: var(--panel-bg); color: var(--text-help); padding: 8px 12px;
+  /* the status strip (06): readouts along the bottom; a readout = grey label outside a white field, number right-aligned */
+  #strip { position: absolute; left: 0; right: 0; bottom: 0; height: 48px; box-sizing: border-box; display: flex; align-items: center;
+           gap: 18px; padding: 0 14px; background: var(--b-strip); border-top: 1px solid var(--b-strip-line);
+           font-family: var(--font-b); color: var(--b-ink); white-space: nowrap; pointer-events: none; }
+  #strip .gap { flex: 1; }
+  /* the phase indicator: a ring whose gap turns clockwise on reel-out, anticlockwise on reel-in; + or − inside */
+  #strip .ph { display: flex; align-items: center; gap: 8px; min-width: 150px; }
+  #phase-word { font: 600 22px var(--font-b); }
+  .ro { display: flex; align-items: center; gap: 8px; }
+  .ro .lab { font: 500 15px var(--font-b); color: var(--b-label); }
+  .ro .f { display: inline-flex; align-items: center; justify-content: flex-end; height: 34px; min-width: 74px; box-sizing: border-box;
+           padding: 0 8px 2px; background: #fff; border: 1px solid var(--b-field-line); border-radius: 2px; }
+  .ro .in { display: inline-flex; align-items: baseline; gap: 4px; text-box: trim-both cap alphabetic; }   /* digits optically centred */
+  .ro b { font: 600 24px var(--font-b); font-variant-numeric: tabular-nums; }
+  .ro .u { font: 300 17px var(--font-b); color: var(--b-label); }
+  #help { position: absolute; bottom: 58px; left: 10px; background: var(--panel-bg); color: var(--text-help); padding: 8px 12px;
           border-radius: 8px; font: 15px var(--font-ui); line-height: 1.5; pointer-events: none; }
   .bar { display: inline-block; width: 120px; height: 9px; background: var(--bar-bg); position: relative; vertical-align: middle; border-radius: 3px; }
   .bar > i { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 3px; }
@@ -169,6 +204,15 @@
 <div id="plots"><div id="powerplot" style="display:none"></div><div id="winchplot" style="display:none"></div></div>
 <div id="toast"></div>
 <div id="results" style="display:none"></div>
+<div id="strip">
+  <div class="ph"><svg width="32" height="32" viewBox="-1 -1 34 34" aria-hidden="true">
+    <circle cx="16" cy="16" r="11" fill="none" stroke="currentColor" stroke-width="2.4"/>
+    <rect id="ring-gap" x="24.6" y="13.5" width="4.8" height="5" style="fill: var(--b-strip)"/>
+    <line x1="11.5" y1="16" x2="20.5" y2="16" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+    <line id="ring-plus" x1="16" y1="11.5" x2="16" y2="20.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+  </svg><span id="phase-word"></span></div>
+  <div class="gap"></div>
+</div>
 <div id="help" class="collapsed"><div id="help-keys"></div><button id="help-tag" tabindex="-1">keys (H)</button></div>
 <script src="kites/v3.js"></script>
 <script src="kites/ap2.js"></script>
