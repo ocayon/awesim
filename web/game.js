@@ -725,23 +725,16 @@ window.addEventListener("keydown", (e) => {
   if (inMenu) { if (e.key === "Enter") startGame(mode, menuWind, true); return; }
   const pump = sim.cmd.pump;
   switch (e.key.toLowerCase()) {
-    case "w":
-      if (sim.phase === "out") pump.scaleOut = Math.min(pump.scaleOut * 1.1, 2);   // more tension at a given reel speed
-      else pump.scaleIn = Math.min(pump.scaleIn * 1.1, 2);
-      break;
-    case "s":
-      if (sim.phase === "out") pump.scaleOut = Math.max(pump.scaleOut / 1.1, 0.5);
-      else pump.scaleIn = Math.max(pump.scaleIn / 1.1, 0.5);
-      break;
+    case "w": scaleWinch(sim.phase, 1); break;         // more tension at a given reel speed (this phase)
+    case "s": scaleWinch(sim.phase, -1); break;
     case "b": breakLine(!e.shiftKey); break;
     case "p": if (!run.over) paused = !paused; break;
     case "escape": showMenu(); break;
-    case "+": case "=": case "-": case "_":
-      if (runLength > 0) { keyNote(e.key === "-" || e.key === "_" ? "−" : "+", "Wind fixed in a timed run"); break; }
-      sim.cmd.windRef = Math.min(Math.max(sim.cmd.windRef + (e.key === "+" || e.key === "=" ? 1 : -1), 2), 20); break;
+    case "+": case "=": changeWind(1, "+"); break;
+    case "-": case "_": changeWind(-1, "−"); break;
     case "tab": if (infoLayer >= 3) setTab(SIDE_TABS[(SIDE_TABS.indexOf(sideTab) + (e.shiftKey ? SIDE_TABS.length - 1 : 1)) % SIDE_TABS.length]); break;
     case "r": relaunch(); break;
-    case "c": camMode = (camMode + 1) % CAM_MODES.length; orbit.enabled = CAM_MODES[camMode] === "orbit"; firstFrame = true; orbitInit = false; break;
+    case "c": setCam((camMode + 1) % CAM_MODES.length); break;
     case "k": sim.cmd.rateScale = sim.cmd.rateScale === 1 ? 3 : 1; break;
     case "v": pump.inMode = pump.inMode === "speed" ? "force" : "speed";
       keyNote("V", `Reel-in at constant ${pump.inMode === "speed" ? "speed" : "force"}`); break;
@@ -1593,14 +1586,14 @@ const SVGNS = "http://www.w3.org/2000/svg";
 // reel speed: symmetric about zero, to past the top reel-out speed (overspeed)
 const WINCH_BAR_TOP = Math.max(6, DATA.winch.speed_max + 1);   // [m/s] (AP2: past its 10 m/s)
 const BAR_H = 14;                                      // [px] track height; ruler and markers take 10 px under it
-function makeBar(width, { lo, hi, zero = null, amber = null, red = null }) {
+function makeBar(width, { lo, hi, zero = null, amber = null, red = null, amberLo = null }) {   // amberLo: amber below it too (centred bars)
   width = Math.round(width);                           // the track's ends on whole pixels
   const frac = (x) => Math.min(Math.max((x - lo) / (hi - lo), 0), 1);
   const svg = document.createElementNS(SVGNS, "svg");
   svg.setAttribute("class", "bar6"); svg.setAttribute("width", width); svg.setAttribute("height", BAR_H + 10);
   svg.setAttribute("viewBox", `0 0 ${width} ${BAR_H + 10}`); svg.style.overflow = "visible";
   let s = `<rect class="trk" width="${width}" height="${BAR_H}"/>`;
-  for (const c of ["ink", "amb", "red"]) s += `<rect class="${c}" height="${BAR_H}" width="0"/>`;
+  for (const c of ["ink", "amb", "red", "amb lo"]) s += `<rect class="${c}" height="${BAR_H}" width="0"/>`;
   for (let i = 0; i <= 10; i++) {                      // the ruler: 1 px lines on the pixel grid
     const x = Math.min(Math.round(i * width / 10) + 0.5, width - 0.5);
     s += `<line x1="${x}" x2="${x}" y1="${BAR_H + 1}" y2="${BAR_H + (i % 5 ? 3 : 4)}"/>`;
@@ -1610,8 +1603,9 @@ function makeBar(width, { lo, hi, zero = null, amber = null, red = null }) {
        `<polygon class="opt mk-out" points="0,${BAR_H + 2} -5,${BAR_H + 9} 5,${BAR_H + 9}" style="display:none"/>` +
        `<polygon class="hol mk-in" points="0,${BAR_H + 2.5} -4.5,${BAR_H + 8.5} 4.5,${BAR_H + 8.5}" style="display:none"/>`;
   svg.innerHTML = s;
-  const fills = ["ink", "amb", "red"].map((c) => svg.querySelector("." + c));
+  const fills = ["ink", "amb", "red"].map((c) => svg.querySelector("." + c + ":not(.lo)")), fillLo = svg.querySelector(".amb.lo");
   const fa = amber !== null ? frac(amber) : red !== null ? frac(red) : 2, fr = red !== null ? frac(red) : 2;
+  const fl = amberLo !== null ? frac(amberLo) : -1;
   const cache = new Map();
   const attr = (el, k, v) => { const key = el.getAttribute("class") + k; if (cache.get(key) !== v) { el.setAttribute(k, v); cache.set(key, v); } };
   const piece = (el, a, b) => { attr(el, "x", (a * width).toFixed(1)); attr(el, "width", Math.max(b - a, 0) * width > 0.05 ? ((b - a) * width).toFixed(1) : "0"); };
@@ -1627,7 +1621,8 @@ function makeBar(width, { lo, hi, zero = null, amber = null, red = null }) {
     svg,
     set(x) {
       const a0 = zero !== null ? frac(zero) : 0, b0 = frac(x), a = Math.min(a0, b0), b = Math.max(a0, b0);
-      piece(fills[0], a, Math.min(b, fa)); piece(fills[1], Math.max(a, fa), Math.min(b, fr)); piece(fills[2], Math.max(a, fr), b);
+      piece(fillLo, a, Math.min(b, fl)); piece(fills[0], Math.max(a, fl), Math.min(b, fa));
+      piece(fills[1], Math.max(a, fa), Math.min(b, fr)); piece(fills[2], Math.max(a, fr), b);
     },
     out: mark("mk-out"),                               // the reel-out setting (solid), or null
     in: mark("mk-in"),                                 // the reel-in setting (hollow), or null
@@ -1992,10 +1987,364 @@ function updateLayer2(o) {
   roDepower.show(stripDepower);
   if (stripDepower) { depowerStripBar.set(o.up); depowerStripBar.out(pump.upOut); depowerStripBar.in(pump.upIn); }
 }
+// ---------------- layer 3: the sidebar's tabs (06 steps 20 to 24) ----------------
+// Built once; only the visible tab redraws, about ten times a second: its plots
+// as fresh SVG, its numbers and settings in place (so a click never lands on a
+// node that is being replaced).
+const C3 = { ink: "#1a1d21", mag: "#c0399a", red: "#d6332b", amb: "#f2b233", lab: "#5a616b",
+             grid: "#e6e9ec", grey: "#b5bbc2", axis: "#9aa1aa" };
+const PW = 350;                                        // [px] every plot as wide as the text column
+const ptsOf = (pts, X, Y) => pts.map(([a, b]) => `${X(a).toFixed(1)},${Y(b).toFixed(1)}`).join(" ");
+const axText = (x, y, s, anchor = "middle", style = "") => `<text class="ax" x="${(+x).toFixed(1)}" y="${(+y).toFixed(1)}" text-anchor="${anchor}"${style ? ` style="${style}"` : ""}>${s}</text>`;
+const minus = (s) => String(s).replace(/^-/, "−");
+function niceStep(range, n) { const r = range / n, e = 10 ** Math.floor(Math.log10(r)); return [1, 2, 2.5, 5, 10].map((k) => k * e).find((k) => k >= r); }
+const subscr = (c, i) => `${c}<tspan baseline-shift="sub" font-size="9">${i}</tspan>`;
+
+// The recorder: every frame, at any layer. The current cycle's samples every 0.1 s
+// (time in the cycle, reel speed, tension at the ground, tether length, power) and
+// the previous cycle's; at a cycle's end its numbers, and a bar if it counted.
+const REC_DT = 0.1, REC_MAX = 3000;                    // [s], samples (free flight with no cycles: the last 5 min)
+const rec = { ref: null, cur: [], prev: [], curIsCycle: false, tStart: null, t0: 0, sampleT: -Infinity, lastT: -Infinity, closed: 0, last: null, bars: [] };
+function recordCycle(o) {
+  const cy = o.cycle;
+  if (!cy) return;
+  if (cy !== rec.ref || o.t < rec.lastT)               // a new flight
+    Object.assign(rec, { ref: cy, cur: [], prev: [], curIsCycle: false, tStart: null, t0: o.t, sampleT: -Infinity, closed: cy.closed, last: null, bars: [] });
+  rec.lastT = o.t;
+  if (cy.closed > rec.closed) {                        // a cycle ended
+    rec.closed = cy.closed;
+    const c = cy.last, gen = c.energy / Math.max(1 - c.reelInCost, 1e-9);   // E = E_out (1 - reel-in cost)
+    rec.last = { gen, con: c.energy - gen, net: c.energy, eff: gen > 0 ? c.energy / gen : null, time: c.time };
+    if (c.valid) rec.bars.push(c.power);
+  }
+  const t0 = cy.open ? cy.tStart : null;
+  if (t0 !== rec.tStart) {                             // a cycle opened: the trace starts over (the climb before the first is dropped)
+    if (rec.curIsCycle) rec.prev = rec.cur;
+    rec.cur = []; rec.curIsCycle = t0 !== null; rec.tStart = t0; rec.t0 = o.t; rec.sampleT = -Infinity;
+  }
+  if (o.broken === null && o.t - rec.sampleT >= REC_DT) {
+    rec.cur.push([o.t - (t0 ?? rec.t0), o.vWinch, o.Tground, o.L, o.power]); rec.sampleT = o.t;
+    if (rec.cur.length > REC_MAX) rec.cur.shift();
+  }
+}
+
+// markup helpers
+const numBox = (k, unit) => `<span class="nb"><span class="in"><b data-k="${k}"></b>${unit ? `<span class="u">${unit}</span>` : ""}</span></span>`;
+const pair = (l1, k1, u1, l2, k2, u2) => `<div class="pair"><span class="lab">${l1}</span>${numBox(k1, u1)}${l2 ? `<span class="lab">${l2}</span>${numBox(k2, u2)}` : ""}</div>`;
+const segs = (key, opts) => `<span class="sg" data-seg="${key}">${opts.map(([v, t]) => `<button class="so" data-act="${key}" data-v="${v}">${t}</button>`).join("")}</span>`;
+const stepper = (key) => `<span class="stp" data-stp="${key}"><button data-act="${key}" data-v="-1">−</button><span data-k="${key}"></span><button data-act="${key}" data-v="1">+</button></span>`;
+const srow = (label, keysList, ctrl) => `<div class="srow"><span>${label}</span>${keysList.map(keycap).join("")}${ctrl}</div>`;
+const swatch = (c) => `<span class="sw" style="background:${c}"></span>`;
+const toggles = (key) => `<span class="sg"><button class="so on" data-act="${key}" data-v="last">${swatch(C3.grey)}Last cycle</button><button class="so on" data-act="${key}" data-v="cur">${swatch(C3.ink)}Current cycle</button></span>`;
+const plotBox = (k, style = "") => `<div class="plot" data-p="${k}"${style ? ` style="${style}"` : ""}></div>`;
+const secOf = (t) => sideEl.querySelector(`section[data-tab="${t}"]`);
+secOf("winch").innerHTML = `<h3>Winch</h3>
+  <div class="sub"><span>Tension over reel speed</span>${toggles("tw")}</div>${plotBox("winch")}
+  <div class="sub"><span>Tether length</span></div>${plotBox("tether")}
+  <div class="sh">Settings</div><div class="sbox">
+    ${srow("Reel-out curve", ["W", "S"], stepper("out"))}
+    ${PLANE ? "" : srow("Reel-in", ["V"], segs("inmode", [["force", "force"], ["speed", "speed"]]))}
+    ${srow("Reel-in level", ["W", "S"], stepper("in"))}</div>`;
+secOf("kite").innerHTML = `<h3>Aerodynamics</h3>
+  ${PLANE ? "" : `<div class="sub"><span>Polar</span><span class="sg" data-seg="phase"><span class="so" data-v="out">reel-out</span><span class="so" data-v="in">reel-in</span></span></div>${plotBox("polar")}`}
+  ${pair("α", "alpha", "°", "L/D", "ld", "")}${pair("C<sub>L</sub>", "cl", "", "C<sub>D</sub>", "cd", "")}
+  <h3>Attitude</h3>
+  <div class="bpair"><span class="lab">Sideslip β</span><span class="bx" data-bar="beta"></span>${numBox("beta", "°")}</div>
+  ${pair("Roll", "roll", "°", "Turn", "turn", "°/s")}
+  <h3>Speeds and tether</h3>
+  ${pair("Kite", "vkite", "m/s", "Apparent", "va", "m/s")}${pair("Ground end", "tground", "kN", "Sag", "sag", "m")}
+  ${PLANE ? "" : `<div class="sh">Settings</div><div class="sbox">${srow("KCU speed", ["K"], segs("kcu", [["1", "×1"], ["3", "×3"]]))}</div>`}`;
+secOf("cycle").innerHTML = `<h3>Power</h3>
+  <div class="sub"><span></span>${toggles("tp")}</div>${plotBox("power")}
+  <div class="tbl"><span></span><span class="hd">Current</span><span class="hd">Last</span>
+    ${[["Generated", "gen", "Wh"], ["Consumed", "con", "Wh"], ["Net", "net", "Wh"], ["Pumping efficiency", "eff", "%"], ["Time", "time", "s"]]
+      .map(([l, k, u]) => `<span class="lab">${l}</span>${numBox(k + "C", u)}${numBox(k + "L", u)}`).join("")}</div>
+  <h3>Current run</h3>
+  <div class="sub"><span>Mean power per cycle</span></div>${plotBox("bars")}`;
+secOf("wind").innerHTML = `<h3>Wind</h3>
+  <div class="sub"><span>Speed over height</span></div>${plotBox("wind")}
+  ${pair("At kite", "vw", "m/s", "Kite height", "zk", "m")}
+  <div class="sh">Settings</div><div class="sbox">${srow("Speed", ["−", "+"], stepper("wind"))}
+    <div class="snote">Measured at ${WIND_HREF} m. Fixed in a timed run.</div></div>`;
+secOf("view").innerHTML = `<div class="sh" style="margin-top:14px">View</div><div class="sbox">
+    ${srow("Camera", ["C"], segs("cam", [["0", "pilot"], ["1", "wide"], ["2", "chase"], ["3", "orbit"]]))}
+    ${srow("Drum view", ["I"], segs("drum", [["on", "on"], ["off", "off"]]))}
+    ${srow("Info layer", ["L"], segs("layer", [["1", "1"], ["2", "2"], ["3", "3"]]))}</div>`;
+const sideVals = new Map([...sideEl.querySelectorAll("[data-k]")].map((e) => [e.dataset.k, e]));
+const sidePlots = new Map([...sideEl.querySelectorAll("[data-p]")].map((e) => [e.dataset.p, e]));
+function put(k, text) { const e = sideVals.get(k); if (e && e.textContent !== text) e.textContent = text; }
+function setSeg(key, v) { const g = sideEl.querySelector(`[data-seg="${key}"]`); if (g) g.querySelectorAll(".so").forEach((b) => b.classList.toggle("on", b.dataset.v === String(v))); }
+function plot(k, svg) { const e = sidePlots.get(k); if (e) e.innerHTML = svg; }
+const show3 = { tw: { last: true, cur: true }, tp: { last: true, cur: true } };   // the plots' Last / Current toggles
+
+// the settings: the same actions as the keys
+function scaleWinch(phase, dir) {
+  const pump = sim.cmd.pump, k = dir > 0 ? 1.1 : 1 / 1.1;
+  if (phase === "out") pump.scaleOut = Math.min(Math.max(pump.scaleOut * k, 0.5), 2);   // more tension at a given reel speed
+  else pump.scaleIn = Math.min(Math.max(pump.scaleIn * k, 0.5), 2);
+}
+function changeWind(dir, key) {
+  if (runLength > 0) { keyNote(key, "Wind fixed in a timed run"); return; }
+  sim.cmd.windRef = Math.min(Math.max(sim.cmd.windRef + dir, 2), 20);
+}
+function setCam(i) { camMode = i; orbit.enabled = CAM_MODES[camMode] === "orbit"; firstFrame = true; orbitInit = false; }
+sideEl.addEventListener("mousedown", (e) => { if (e.target.closest("button")) e.preventDefault(); });   // no focus, or Space would press it
+sideEl.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  const v = b.dataset.v, pump = sim.cmd.pump, act = b.dataset.act;
+  switch (act) {
+    case "tw": case "tp": show3[act][v] = !show3[act][v]; b.classList.toggle("on", show3[act][v]); break;
+    case "out": scaleWinch("out", +v); break;
+    case "in": scaleWinch("in", +v); break;
+    case "inmode": pump.inMode = v; break;
+    case "kcu": sim.cmd.rateScale = +v; break;
+    case "wind": changeWind(+v, +v > 0 ? "+" : "−"); break;
+    case "cam": setCam(+v); break;
+    case "drum": insetView = v === "on" ? 0 : -1; if (insetView < 0) insetBig = false; break;
+    case "layer": setLayer(+v); break;
+  }
+  sideDrawn = 0;                                       // show the change now
+});
+
+// Winch: tension at the ground over reel speed, the auto winch's laws at the set
+// wind (physics.js winchLaw): the reel-out curve (ink), the optimum's (dashed
+// magenta) with its two operating points, the reel-in setpoint (grey), the
+// rating and top speed (dashed red); the last cycle as a grey loop, this one as
+// a trail to the operating point.
+function drawWinch(o) {
+  const law = sim.winchLaw(), Fmax = DATA.tether.force_max, vmax = DATA.winch.speed_max;
+  const Fcap = Math.min(Fmax, sim.cmd.pump.forceMaxOut ?? Infinity), Fmin = law.forceMin;
+  const W = PW, H = 196, L = 30, R = 10, T = 10, B = 20;
+  const vLo = DATA.winch.speed_min, vHi = WINCH_BAR_TOP, Thi = 1.25 * Fmax;
+  const X = (v) => L + (W - L - R) * (Math.min(Math.max(v, vLo), vHi) - vLo) / (vHi - vLo);
+  const Y = (t) => H - B - (H - B - T) * Math.min(Math.max(t, 0), Thi) / Thi;
+  const curve = (f) => { const a = [[vLo, Fmin]]; for (let i = 0; i <= 40; i++) { const t = Fmin + (Fcap - Fmin) * i / 40; a.push([f(t), t]); } a.push([vHi, Fcap]); return a; };
+  let g = "";
+  const vStep = vHi - vLo > 30 ? 10 : 4, tStep = niceStep(Thi, 4);
+  for (let v = Math.ceil(vLo / vStep) * vStep; v <= vHi; v += vStep)
+    g += `<line x1="${X(v)}" x2="${X(v)}" y1="${T}" y2="${H - B}" stroke="${v === 0 ? C3.axis : C3.grid}"/>` + axText(X(v), H - 6, minus(v));
+  for (let t = 0; t <= Thi; t += tStep)
+    g += `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" stroke="${C3.grid}"/>` + axText(L - 5, Y(t) + 4, +(t / 1000).toFixed(1), "end");
+  g += `<line x1="${L}" x2="${W - R}" y1="${Y(Fmax)}" y2="${Y(Fmax)}" stroke="${C3.red}" stroke-dasharray="4 3"/>` + axText(L + 4, Y(Fmax) - 4, "rating", "start", `fill:${C3.red}`) +
+       `<line x1="${X(vmax)}" x2="${X(vmax)}" y1="${T}" y2="${H - B}" stroke="${C3.red}" stroke-dasharray="4 3"/>` + axText(X(vmax) - 4, H - B - 6, "top speed", "end", `fill:${C3.red}`);
+  g += law.inMode === "speed"
+    ? `<line x1="${X(-law.speedIn)}" x2="${X(-law.speedIn)}" y1="${T}" y2="${H - B}" stroke="#8a919a" stroke-width="1.5"/>`
+    : `<line x1="${X(vLo)}" x2="${X(0)}" y1="${Y(law.forceIn)}" y2="${Y(law.forceIn)}" stroke="#8a919a" stroke-width="1.5"/>`;
+  g += axText(X(vLo) + 6, law.inMode === "speed" ? T + 12 : Y(law.forceIn) - 5, "reel-in", "start", `fill:${C3.ink}`);
+  if (sim.optimum) {
+    g += `<polyline points="${ptsOf(curve(law.outOpt), X, Y)}" fill="none" stroke="${C3.mag}" stroke-width="1.3" stroke-dasharray="4 3"/>`;
+    for (const p of [law.optOut, law.optIn]) if (p) g += `<circle cx="${X(p[0]).toFixed(1)}" cy="${Y(p[1]).toFixed(1)}" r="4" fill="#fff" stroke="${C3.mag}" stroke-width="1.3"/>`;
+  }
+  g += `<polyline points="${ptsOf(curve(law.out), X, Y)}" fill="none" stroke="${C3.ink}" stroke-width="2"/>` + axText(W - R - 2, Y(Fcap) - 5, "reel-out", "end", `fill:${C3.ink}`);
+  const vt = (s) => s.map((p) => [p[1], p[2]]);
+  if (show3.tw.last && rec.prev.length > 1) g += `<polyline points="${ptsOf(vt(rec.prev), X, Y)}" fill="none" stroke="${C3.grey}" stroke-width="1.5"/>`;
+  if (show3.tw.cur && rec.cur.length > 1) g += `<polyline points="${ptsOf(vt(rec.cur), X, Y)}" fill="none" stroke="${C3.ink}" stroke-width="1" opacity="0.6"/>`;
+  if (show3.tw.cur) g += `<circle cx="${X(o.vWinch).toFixed(1)}" cy="${Y(o.Tground).toFixed(1)}" r="4" fill="${C3.ink}"/>`;
+  g += axText(L + 4, T + 12, "kN", "start") + axText(W - R - 2, H - B - 18, "m/s", "end");
+  plot("winch", `<svg width="${W}" height="${H}">${g}</svg>`);
+}
+// Tether length over the cycle's time: last cycle grey, this one ink with a dot;
+// the optimum's switch lengths dashed magenta
+function drawTetherPlot(o) {
+  const W = PW, H = 118, L = 34, R = 10, T = 8, B = 20;
+  const [lIn, lOut] = switchLengths(), Ls = rec.cur.concat(rec.prev).map((p) => p[3]).concat([o.L, lIn, lOut]);
+  const tEnd = (s) => s.length ? s[s.length - 1][0] : 0;
+  const tHi = Math.max(80, Math.ceil(Math.max(tEnd(rec.cur), tEnd(rec.prev)) / 20) * 20);
+  const step = niceStep(Math.max(...Ls) - Math.min(...Ls) + 40, 3);
+  const lo = Math.floor((Math.min(...Ls) - 10) / step) * step, hi = Math.ceil((Math.max(...Ls) + 10) / step) * step;
+  const X = (t) => L + (W - L - R) * Math.min(t, tHi) / tHi, Y = (l) => H - B - (H - B - T) * (l - lo) / (hi - lo);
+  let g = "";
+  for (let t = 0; t <= tHi; t += 20) g += `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${H - B}" stroke="${C3.grid}"/>` + axText(X(t), H - 6, t);
+  for (let l = lo; l <= hi; l += step) g += `<line x1="${L}" x2="${W - R}" y1="${Y(l)}" y2="${Y(l)}" stroke="${C3.grid}"/>` + axText(L - 5, Y(l) + 4, l, "end");
+  const col = sim.optimum ? C3.mag : C3.lab, name = sim.optimum ? "optimum switch" : "switch";
+  g += `<line x1="${L}" x2="${W - R}" y1="${Y(lOut).toFixed(1)}" y2="${Y(lOut).toFixed(1)}" stroke="${col}" stroke-dasharray="4 3"/>` + axText(W - R - 2, Y(lOut) - 4, `${name} ${lOut.toFixed(0)} m`, "end", `fill:${col}`) +
+       `<line x1="${L}" x2="${W - R}" y1="${Y(lIn).toFixed(1)}" y2="${Y(lIn).toFixed(1)}" stroke="${col}" stroke-dasharray="4 3"/>` + axText(W - R - 2, Y(lIn) - 4, `${lIn.toFixed(0)} m`, "end", `fill:${col}`);
+  const tl = (s) => s.map((p) => [p[0], p[3]]);
+  if (rec.prev.length > 1) g += `<polyline points="${ptsOf(tl(rec.prev), X, Y)}" fill="none" stroke="${C3.grey}" stroke-width="1.5"/>`;
+  if (rec.cur.length > 1) g += `<polyline points="${ptsOf(tl(rec.cur), X, Y)}" fill="none" stroke="${C3.ink}" stroke-width="2"/>`;
+  if (rec.cur.length) { const p = rec.cur[rec.cur.length - 1]; g += `<circle cx="${X(p[0]).toFixed(1)}" cy="${Y(p[3]).toFixed(1)}" r="4" fill="${C3.ink}"/>`; }
+  g += axText(L + 4, T + 12, "m", "start") + axText(W - R - 2, H - B - 4, "s", "end");
+  plot("tether", `<svg width="${W}" height="${H}">${g}</svg>`);
+}
+
+// Kite: the C_L–C_D polar from the kite's reduced-order model (physics.js makeRom),
+// at no steering. The phase you are in is the ink curve, at the depower now, with
+// α marks; the other phase's setting is grey. Past the stall the curve is dashed
+// red. The dot: the model at the α and depower now (the fields show the live
+// values, which in the 6-DOF model sit a little off the curve), with a fading
+// magenta trail of the last 2 s.
+const POLAR = { cd: [0.08, 0.22], cl: [-0.2, 1.2] };
+const ALPHA_STALL = DATA.rom ? DATA.rom.params.angle_of_attack_stall / DEG : 10;   // [deg]
+let polarTrail = [], polarT = -Infinity;
+function polarCurve(up) {
+  const pts = [];
+  for (let a = -6; a <= 16; a += 0.5) {
+    const [cl, cd] = sim.rom.coefficients(a * DEG, up, 0);
+    if (cd > POLAR.cd[1]) break;
+    pts.push([a, cd, cl]);
+  }
+  return pts;
+}
+function drawPolar(o) {
+  const W = PW, H = 150, L = 34, R = 10, T = 8, B = 22;
+  const X = (cd) => L + (W - L - R) * (cd - POLAR.cd[0]) / (POLAR.cd[1] - POLAR.cd[0]);
+  const Y = (cl) => H - B - (H - B - T) * (Math.min(Math.max(cl, POLAR.cl[0]), POLAR.cl[1]) - POLAR.cl[0]) / (POLAR.cl[1] - POLAR.cl[0]);
+  const out = o.launching || o.phase !== "in", pump = sim.cmd.pump;
+  setSeg("phase", out ? "out" : "in");
+  let g = "";
+  for (const d of [0.10, 0.14, 0.18, 0.22]) g += `<line x1="${X(d).toFixed(1)}" x2="${X(d).toFixed(1)}" y1="${T}" y2="${H - B}" stroke="${C3.grid}"/>` + axText(X(d), H - 7, d.toFixed(2));
+  for (const c of [0, 0.4, 0.8, 1.2]) g += `<line x1="${L}" x2="${W - R}" y1="${Y(c).toFixed(1)}" y2="${Y(c).toFixed(1)}" stroke="${C3.grid}"/>` + axText(L - 5, Y(c) + 4, c, "end");
+  const line = (pts, col, w, dash) => pts.length > 1 ? `<polyline points="${ptsOf(pts.map((p) => [p[1], p[2]]), X, Y)}" fill="none" stroke="${col}" stroke-width="${w}"${dash ? ` stroke-dasharray="${dash}"` : ""}/>` : "";
+  const draw = (up, act) => {
+    const pts = polarCurve(up), k = pts.findIndex((p) => p[0] > ALPHA_STALL), cut = k < 0 ? pts.length : k;
+    const [cl, cd] = sim.rom.coefficients(ALPHA_STALL * DEG, up, 0), sp = [ALPHA_STALL, cd, cl];
+    return line(pts.slice(0, cut).concat([sp]), act ? C3.ink : C3.grey, act ? 2 : 1.5) +
+           line([sp].concat(pts.slice(cut)), act ? C3.red : "#e6a9a5", act ? 2 : 1.5, "4 3");
+  };
+  const upNow = o.up, upOther = out ? pump.upIn : pump.upOut;
+  g += draw(upOther, false) + draw(upNow, true);
+  for (const a of [-5, 0, 5, 10]) {                    // α marks on the ink curve
+    const [cl, cd] = sim.rom.coefficients(a * DEG, upNow, 0);
+    g += `<circle cx="${X(cd).toFixed(1)}" cy="${Y(cl).toFixed(1)}" r="2" fill="${C3.ink}"/>` + axText(X(cd) + (a < 10 ? 6 : 0), Y(cl) + (a < 10 ? 4 : 15), minus(a) + "°", a < 10 ? "start" : "middle");
+  }
+  const [cls, cds] = sim.rom.coefficients((ALPHA_STALL + 2) * DEG, upNow, 0);
+  g += axText(Math.min(X(cds), W - R - 14), Y(cls) + 16, "stall", "middle", `fill:${C3.red}`);
+  // the dot and its trail (sampled while the sim runs)
+  const a = Math.min(Math.max(o.alphaWingDeg ?? o.alphaDeg, -6), 16), [cl, cd] = sim.rom.coefficients(a * DEG, upNow, 0);
+  if (o.t < polarT) polarTrail = [];
+  if (o.t - polarT >= 0.1) { polarTrail.push([cd, cl]); polarT = o.t; if (polarTrail.length > 20) polarTrail.shift(); }
+  for (let i = 1; i < polarTrail.length; i++)
+    g += `<line x1="${X(polarTrail[i - 1][0]).toFixed(1)}" y1="${Y(polarTrail[i - 1][1]).toFixed(1)}" x2="${X(polarTrail[i][0]).toFixed(1)}" y2="${Y(polarTrail[i][1]).toFixed(1)}" stroke="${C3.mag}" stroke-width="5" stroke-linecap="round" opacity="${(0.6 * i / polarTrail.length).toFixed(2)}"/>`;
+  g += `<circle cx="${X(cd).toFixed(1)}" cy="${Y(cl).toFixed(1)}" r="5" fill="${C3.ink}" stroke="#fff" stroke-width="1.5"/>`;
+  g += `<text class="ax" x="${L + 4}" y="${T + 12}">${subscr("C", "L")}</text><text class="ax" x="${W - R - 2}" y="${H - B - 5}" text-anchor="end">${subscr("C", "D")}</text>`;
+  plot("polar", `<svg width="${W}" height="${H}">${g}</svg>`);
+}
+// Sideslip β: a centred bar (as every other bar), ±40°, amber past ±30°
+const betaBar = makeBar(150, { lo: -40, hi: 40, zero: 0, amber: 30, amberLo: -30 });
+sideEl.querySelector('[data-bar="beta"]').appendChild(betaBar.svg);
+
+// Cycle: power over the cycle's time (last grey, this one ink with a dot), the
+// optimum's mean power dashed magenta
+function drawPower(o) {
+  const W = PW, H = 150, L = 34, R = 10, T = 8, B = 20, Popt = optPower();
+  const tEnd = (s) => s.length ? s[s.length - 1][0] : 0;
+  const tHi = Math.max(60, Math.ceil(Math.max(tEnd(rec.cur), tEnd(rec.prev)) / 20) * 20);
+  const ps = rec.cur.concat(rec.prev).map((p) => p[4]);
+  let hi = Math.max(Popt ? 1.3 * Popt : 0, 1000, ...ps), lo = Math.min(0, ...ps);
+  const step = niceStep(hi - lo, 4); hi = Math.ceil(hi / step) * step; lo = Math.floor(lo / step) * step;
+  const X = (t) => L + (W - L - R) * Math.min(t, tHi) / tHi, Y = (p) => H - B - (H - B - T) * (Math.min(Math.max(p, lo), hi) - lo) / (hi - lo);
+  let g = "";
+  for (let t = 0; t <= tHi; t += tHi > 120 ? 40 : 20) g += `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${H - B}" stroke="${C3.grid}"/>` + axText(X(t), H - 6, t);
+  for (let p = lo; p <= hi + 1e-6; p += step) g += `<line x1="${L}" x2="${W - R}" y1="${Y(p)}" y2="${Y(p)}" stroke="${Math.abs(p) < 1e-6 ? C3.axis : C3.grid}"/>` + axText(L - 5, Y(p) + 4, minus(+(p / 1000).toFixed(1)), "end");
+  if (Popt) g += `<line x1="${L}" x2="${W - R}" y1="${Y(Popt).toFixed(1)}" y2="${Y(Popt).toFixed(1)}" stroke="${C3.mag}" stroke-width="1.5" stroke-dasharray="4 3"/>` + axText(L + 4, Y(Popt) + 14, `optimum ${(Popt / 1000).toFixed(1)}`, "start", `fill:${C3.mag}`);
+  const tp = (s) => s.map((p) => [p[0], p[4]]);
+  if (show3.tp.last && rec.prev.length > 1) g += `<polyline points="${ptsOf(tp(rec.prev), X, Y)}" fill="none" stroke="${C3.grey}" stroke-width="1.6"/>`;
+  if (show3.tp.cur && rec.cur.length > 1) {
+    const p = rec.cur[rec.cur.length - 1];
+    g += `<polyline points="${ptsOf(tp(rec.cur), X, Y)}" fill="none" stroke="${C3.ink}" stroke-width="2"/><circle cx="${X(p[0]).toFixed(1)}" cy="${Y(p[4]).toFixed(1)}" r="4" fill="${C3.ink}"/>`;
+  }
+  g += axText(L + 4, T + 12, "kW", "start") + axText(W - R - 2, H - B - 4, "s", "end");
+  plot("power", `<svg width="${W}" height="${H}">${g}</svg>`);
+}
+// Current run: each counted cycle's mean power as a bar (the best in ink), the
+// optimum's line, and the cycle in progress as a dashed bar that grows: its net
+// energy so far over the last cycle's time (so it starts low, not high)
+const BARS_MAX = 8;
+function drawBars(o) {
+  const W = PW, H = 120, L = 34, R = 10, T = 10, B = 20, Popt = optPower(), cy = o.cycle;
+  const bars = rec.bars.slice(-BARS_MAX), first = rec.bars.length - bars.length + 1;
+  const tRef = rec.last ? rec.last.time : sim.optimum ? sim.optimum.at("cycle_time", sim.cmd.windRef) : null;
+  const now = cy && cy.open && tRef ? (o.energy - cy.eStart) / tRef : null;
+  const best = Math.max(...rec.bars, -Infinity);
+  let hi = Math.max(Popt ? 1.2 * Popt : 0, 1000, ...bars, now ?? 0), lo = Math.min(0, now ?? 0);
+  const step = niceStep(hi - lo, 3); hi = Math.ceil(hi / step) * step; lo = Math.floor(lo / step) * step;
+  const Y = (p) => H - B - (H - B - T) * (p - lo) / (hi - lo);
+  const n = bars.length + (now !== null ? 1 : 0), slot = (W - L - R) / Math.max(n, 5), bw = Math.min(slot * 0.62, 34);
+  const Xc = (i) => L + slot * (i + 0.5);
+  let g = "";
+  for (let p = lo; p <= hi + 1e-6; p += step) g += `<line x1="${L}" x2="${W - R}" y1="${Y(p)}" y2="${Y(p)}" stroke="${Math.abs(p) < 1e-6 ? C3.axis : C3.grid}"/>` + axText(L - 5, Y(p) + 4, minus(+(p / 1000).toFixed(1)), "end");
+  const bar = (i, p, fill, dashed, label) => {
+    const y0 = Y(Math.max(p, 0)), y1 = Y(Math.min(p, 0)), x = Xc(i) - bw / 2, tall = y1 - y0 > 18;
+    return `<rect x="${x.toFixed(1)}" y="${y0.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(y1 - y0, 0.5).toFixed(1)}" fill="${fill}"${dashed ? ` stroke="${C3.ink}" stroke-width="1.3" stroke-dasharray="3 2"` : ""}/>` +
+           axText(Xc(i), tall ? y0 + 13 : y0 - 4, minus((p / 1000).toFixed(1)), "middle", `fill:${tall && !dashed ? "#fff" : C3.ink};font-weight:600`) + axText(Xc(i), H - 6, label);
+  };
+  bars.forEach((p, i) => { g += bar(i, p, p === best ? C3.ink : "#8a919a", false, first + i); });
+  if (now !== null) g += bar(bars.length, now, "#fff", true, "now");
+  if (Popt) g += `<line x1="${L}" x2="${W - R}" y1="${Y(Popt).toFixed(1)}" y2="${Y(Popt).toFixed(1)}" stroke="${C3.mag}" stroke-width="1.5" stroke-dasharray="4 3"/>` + axText(W - R - 2, Y(Popt) - 4, `optimum ${(Popt / 1000).toFixed(1)}`, "end", `fill:${C3.mag}`);
+  g += axText(L + 4, T + 2, "kW", "start");
+  plot("bars", `<svg width="${W}" height="${H}">${g}</svg>`);
+}
+function putCycleTable(o) {
+  const cy = o.cycle, wh = (e) => signedFix(e / 3600, 0), pct = (x) => x === null ? "–" : (100 * x).toFixed(0);
+  const open = cy && cy.open;
+  put("genC", open ? wh(cy.eOut) : "–"); put("conC", open && cy.eIn < 0 ? wh(cy.eIn) : "–");
+  put("netC", open ? wh(cy.eOut + cy.eIn) : "–");
+  put("effC", open && cy.eIn < 0 && cy.eOut > 0 ? pct((cy.eOut + cy.eIn) / cy.eOut) : "–");   // once the reel-in has cost something
+  put("timeC", open ? (o.t - cy.tStart).toFixed(0) : "–");
+  const l = rec.last;
+  put("genL", l ? wh(l.gen) : "–"); put("conL", l ? wh(l.con) : "–"); put("netL", l ? wh(l.net) : "–");
+  put("effL", l ? pct(l.eff) : "–"); put("timeL", l ? l.time.toFixed(0) : "–");
+}
+
+// Wind: speed over height (the profile at the set wind), the set point (white
+// dot at the reference height), the kite (ink dot), the optimum's heights (band)
+const WIND_TOP = 420;                                  // [m]
+function drawWind(o) {
+  const W = PW, H = 236, L = 34, R = 10, T = 10, B = 20, w = sim.cmd.windRef;
+  const ws = (z) => globalThis.KitePhysics.windSpeed(w, z);
+  const vMax = Math.max(Math.ceil(ws(WIND_TOP) / 2) * 2 + 2, Math.ceil(o.vw / 2) * 2 + 2);
+  const X = (v) => L + (W - L - R) * v / vMax, Y = (z) => H - B - (H - B - T) * Math.min(Math.max(z, 0), WIND_TOP) / WIND_TOP;
+  let g = "";
+  const vStep = vMax > 16 ? 4 : 2;
+  for (let v = 0; v <= vMax; v += vStep) g += `<line x1="${X(v)}" x2="${X(v)}" y1="${T}" y2="${H - B}" stroke="${C3.grid}"/>` + axText(X(v), H - 6, v);
+  for (let z = 0; z <= 400; z += 100) g += `<line x1="${L}" x2="${W - R}" y1="${Y(z)}" y2="${Y(z)}" stroke="${C3.grid}"/>` + axText(L - 5, Y(z) + 4, z, "end");
+  const gh = PLANE ? null : ghostHeights(w);
+  if (gh) g += `<rect x="${L}" y="${Y(gh.max).toFixed(1)}" width="${W - L - R}" height="${(Y(gh.min) - Y(gh.max)).toFixed(1)}" fill="${C3.mag}" fill-opacity="0.1"/>` + axText(L + 4, Y(gh.max) + 14, "optimum zone", "start", `fill:${C3.mag}`);
+  const pts = []; for (let z = 1; z <= WIND_TOP; z += 4) pts.push([ws(z), z]);
+  g += `<polyline points="${ptsOf(pts, X, Y)}" fill="none" stroke="${C3.ink}" stroke-width="2"/>`;
+  g += `<line x1="${L}" x2="${X(o.vw).toFixed(1)}" y1="${Y(o.height).toFixed(1)}" y2="${Y(o.height).toFixed(1)}" stroke="${C3.ink}" stroke-dasharray="1.5 2.5"/>` +
+       `<circle cx="${X(o.vw).toFixed(1)}" cy="${Y(o.height).toFixed(1)}" r="4" fill="${C3.ink}"/>` + axText(X(o.vw) + 8, Y(o.height) + 4, "kite", "start", `fill:${C3.ink}`);
+  g += `<circle cx="${X(w).toFixed(1)}" cy="${Y(WIND_HREF).toFixed(1)}" r="4" fill="#fff" stroke="${C3.ink}" stroke-width="1.5"/>` + axText(X(w) - 8, Y(WIND_HREF) - 6, `set: ${w} m/s at ${WIND_HREF} m`, "end");
+  g += axText(L + 4, T + 12, "m", "start") + axText(W - R - 2, H - B - 4, "m/s", "end");
+  plot("wind", `<svg width="${W}" height="${H}">${g}</svg>`);
+}
+
+let sideDrawn = 0, sideDrawnTab = null;                // [ms] when the visible tab last redrew, and which
+function updateSide(o) {
+  recordCycle(o);
+  if (infoLayer < 3) return;
+  const now = performance.now();
+  if (now - sideDrawn < 100 && sideTab === sideDrawnTab) return;   // ten times a second is enough for the eye
+  sideDrawn = now; sideDrawnTab = sideTab;
+  const pump = sim.cmd.pump;
+  if (sideTab === "winch") {
+    drawWinch(o); drawTetherPlot(o);
+    put("out", "×" + pump.scaleOut.toFixed(2)); put("in", "×" + pump.scaleIn.toFixed(2)); setSeg("inmode", pump.inMode);
+  } else if (sideTab === "kite") {
+    if (!PLANE) drawPolar(o);
+    betaBar.set(o.betaDeg);
+    const cl = o.CL, cd = o.CD;
+    put("alpha", signed(o.alphaWingDeg ?? o.alphaDeg, 1)); put("ld", cd > 0 ? (cl / cd).toFixed(1) : "–");
+    put("cl", signed(cl, 2)); put("cd", cd.toFixed(3));
+    put("beta", signedFix(o.betaDeg, 0)); put("roll", signedFix(o.rollDeg, 0)); put("turn", signedFix(o.turnRate / DEG, 0));
+    put("vkite", o.vTau.toFixed(1)); put("va", o.va.toFixed(1)); put("tground", (o.Tground / 1000).toFixed(2)); put("sag", signed(o.sag, 1));
+    setSeg("kcu", sim.cmd.rateScale);
+  } else if (sideTab === "cycle") {
+    drawPower(o); putCycleTable(o); drawBars(o);
+  } else if (sideTab === "wind") {
+    drawWind(o);
+    put("vw", o.vw.toFixed(1)); put("zk", o.height.toFixed(0)); put("wind", `${sim.cmd.windRef} m/s`);
+    sideEl.querySelector('[data-stp="wind"]').classList.toggle("lock", runLength > 0);
+  } else if (sideTab === "view") {
+    setSeg("cam", camMode); setSeg("drum", insetView >= 0 ? "on" : "off"); setSeg("layer", infoLayer);
+  }
+}
 function updateHud(o) {
   updateAutopilotSign(o);
   updateStrip(o);
   updateLayer2(o);
+  updateSide(o);
   const easy = mode !== "hard", cy = o.cycle, pump = sim.cmd.pump;
 
   if (detailsOn) {

@@ -211,16 +211,55 @@
   #winchplot svg text { fill: var(--muted); font: 12px var(--font-ui); }
   /* layer 3: a solid sidebar on the right, from the top to the strip; the 3D view shrinks to the space left of it
      (game.js layoutView) and layer 2 shrinks to 85 % beside it */
-  #side { position: absolute; top: 0; right: 0; bottom: 48px; width: 380px; box-sizing: border-box; padding: 12px 14px;
+  #side { position: absolute; top: 0; right: 0; bottom: 48px; width: 380px; box-sizing: border-box; padding: 10px 14px;
           background: var(--b-page); border-left: 1px solid var(--b-strip-line); font-family: var(--font-b); color: var(--b-ink);
-          overflow-y: auto; }
-  #side .tabs { display: flex; align-items: center; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid #dde0e4; }
+          overflow: hidden auto; }
+  #side .tabs { display: flex; align-items: center; gap: 2px; padding-bottom: 6px; border-bottom: 1px solid #dde0e4; }
   #side .tabs button { padding: 3px 9px; border: 1px solid transparent; border-radius: 2px; background: none; cursor: pointer;
                        font: 500 15px var(--font-b); color: var(--b-label); }
   #side .tabs button:hover { color: var(--b-ink); }
   #side .tabs button.on { background: #fff; border-color: var(--b-field-line); font-weight: 600; color: var(--b-ink); }
   #side .tabs .kc { margin-left: auto; }
-  #side h3 { margin: 16px 0 8px; font: 600 16px var(--font-b); }
+  #side h3 { margin: 10px 0 2px; font: 600 16px var(--font-b); }
+  #side .sub { display: flex; align-items: flex-end; justify-content: space-between; margin: 4px 0 3px; font: 500 15px var(--font-b);
+               color: var(--b-label); }
+  #side .plot { background: #fff; border: 1px solid #dde0e4; }
+  #side .plot svg { display: block; }
+  #side svg .ax { font: 400 12px var(--font-b); fill: var(--b-label); }
+  /* number boxes (as layer 2's): label, then a white box with the number right-aligned */
+  #side .pair { display: grid; grid-template-columns: 1fr 76px 1fr 76px; gap: 5px 12px; align-items: center; margin-top: 5px; }
+  #side .lab { font: 500 15px var(--font-b); }
+  #side .nb { display: inline-flex; align-items: center; justify-content: flex-end; box-sizing: border-box; height: 28px; padding: 0 6px 2px;
+              background: #fff; border: 1px solid var(--b-field-line); border-radius: 2px; }
+  #side .in { display: inline-flex; align-items: baseline; gap: 3px; text-box: trim-both cap alphabetic; }
+  #side .nb b { font: 600 20px var(--font-b); font-variant-numeric: tabular-nums; }
+  #side .nb .u { font: 300 15px var(--font-b); color: var(--b-label); }
+  #side .bpair { display: grid; grid-template-columns: 80px 1fr 76px; gap: 12px; align-items: center; margin-top: 5px; }
+  #side .bpair .bx { display: flex; align-items: center; justify-content: center; box-sizing: border-box; height: 34px; padding: 3px 8px 0;
+                     background: #fff; border: 1px solid var(--b-field-line); border-radius: 2px; }
+  #side .tbl { display: grid; grid-template-columns: 1fr 92px 92px; gap: 5px 8px; align-items: center; margin-top: 6px; }
+  #side .tbl .hd { text-align: right; font: 500 15px var(--font-b); color: var(--b-label); }
+  /* small boxes: toggles and choices (T1); the chosen one has an ink border and is semi-bold */
+  #side .so { display: inline-flex; align-items: center; gap: 4px; height: 20px; box-sizing: border-box; padding: 0 6px; background: none;
+              border: 1px solid transparent; border-radius: 0; font: 400 15px var(--font-b); color: var(--b-label); }
+  #side button.so { cursor: pointer; }
+  #side .so.on { border-color: var(--b-ink); font-weight: 600; color: var(--b-ink); background: #fff; }
+  #side .sg { display: inline-flex; gap: 3px; }
+  #side .sw { display: inline-block; width: 12px; height: 2px; }
+  /* settings: a heading above one box of rows; key caps after the label, the choice on the right */
+  #side .sh { margin: 8px 0 3px; font: 500 15px var(--font-b); color: var(--b-label); }
+  #side .sbox { background: #fff; border: 1px solid #dde0e4; }
+  #side .srow { display: flex; align-items: center; gap: 6px; padding: 4px 8px; font: 500 15px var(--font-b); }
+  #side .srow + .srow { border-top: 1px solid #eef0f2; }
+  #side .srow .kc { font-size: 12px; }
+  #side .srow .sg { margin-left: auto; }
+  #side .stp { display: inline-flex; margin-left: auto; }
+  #side .stp button, #side .stp span { display: inline-flex; align-items: center; justify-content: center; height: 24px; box-sizing: border-box;
+                                       border: 1px solid var(--b-field-line); background: #fff; font: 500 15px var(--font-b); color: var(--b-ink); }
+  #side .stp button { width: 26px; cursor: pointer; }
+  #side .stp span { min-width: 64px; border-left: none; border-right: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #side .stp.lock button { color: #c4c9cf; cursor: default; }
+  #side .snote { padding: 0 8px 6px; font: 400 15px var(--font-b); color: var(--b-label); }
   body.l3 #l2kite { transform: scale(0.85); transform-origin: top left; }
   body.l3 #l2gs { right: 390px; transform: scale(0.85); transform-origin: top right; }
   body.l3 #msgline { right: 380px; }
