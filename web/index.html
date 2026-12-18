@@ -20,7 +20,6 @@
     --btn-border: #2c4862;
     --btn-sel-bg: #22405c;
     --btn-primary: #3f9be0;
-    --bar-bg: #33404c;
     --text: #e8f0f6;
     --text-bright: #eef4f9;
     --text-help: #dfe8ef;
@@ -29,44 +28,152 @@
     --dim: #8ea4b6;
     --white: #fff;
     --accent: #6fc2ff;
-    --out: rgba(30,120,60,0.95);               /* darker green and orange: white text at least 4.5:1 (07 step 4b) */
-    --in: rgba(40,110,200,0.92);
-    --soon: rgba(170,95,0,0.95);
     --ok: #8fe38f;
     --warn: #ffb347;
     --bad: #ff6b6b;
+
+    /* The new look (06, "B"): light status strip, aviation colour meanings. Not used yet. */
+    --font-b: "Barlow Semi Condensed", system-ui, sans-serif;
+    --b-ink: #1a1d21;          /* numbers and words */
+    --b-strip: #e9ebee;        /* status strip */
+    --b-strip-line: #c9ced3;   /* the strip's top line */
+    --b-page: #f6f7f8;
+    --b-label: #5a616b;        /* labels and units */
+    --b-field-line: #9aa1aa;   /* readout field outline */
+    --b-amber: #f2b233;        /* caution */
+    --b-red: #d6332b;          /* warning */
+    --b-optimum: #c0399a;      /* the optimum, a "fly-to" target */
+    --b-key-base: #a9b0b8;     /* keycap base */
   }
+  /* Barlow Semi Condensed (SIL Open Font License, fonts/OFL.txt), Latin subset, stored locally so it works offline */
+  @font-face { font-family: "Barlow Semi Condensed"; font-weight: 300; font-display: swap;
+               src: url("fonts/barlow-semi-condensed-latin-300.woff2") format("woff2"); }
+  @font-face { font-family: "Barlow Semi Condensed"; font-weight: 500; font-display: swap;
+               src: url("fonts/barlow-semi-condensed-latin-500.woff2") format("woff2"); }
+  @font-face { font-family: "Barlow Semi Condensed"; font-weight: 600; font-display: swap;
+               src: url("fonts/barlow-semi-condensed-latin-600.woff2") format("woff2"); }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--sky); font-family: var(--font-mono); }
-  #hud { position: absolute; top: 10px; left: 10px; background: var(--panel-bg); color: var(--text); padding: 10px 12px;
-         border-radius: 8px; font: 15px var(--font-ui); font-variant-numeric: tabular-nums; line-height: 1.45; min-width: 300px;
-         pointer-events: none; white-space: pre; }
-  #hud .k { display: inline-block; width: 5.2em; }   /* the label column: values line up in a proportional font */
-  #phase { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); padding: 7px 18px; border-radius: 14px;
-           font: 600 17px var(--font-ui); color: var(--white); pointer-events: none; text-align: center; white-space: nowrap;
-           box-shadow: 0 2px 10px rgba(0,0,0,0.3); }
-  #phase.out { background: var(--out); }
-  #phase.in { background: var(--in); }
-  #phase.soon { background: var(--soon); animation: pulse 0.8s ease-in-out infinite alternate; }
-  #phase small { display: block; font: 400 15px var(--font-ui); }   /* the hint, under the headline */
-  @keyframes pulse { from { transform: translateX(-50%) scale(1); } to { transform: translateX(-50%) scale(1.06); } }
-  /* autopilot mode: under the (one-line) pill, above the status; the dot breathes while it flies */
-  #autopilot { position: absolute; top: 55px; left: 50%; transform: translateX(-50%); padding: 3px 10px; border-radius: 6px;
-               font: 600 13px/16px var(--font-ui); letter-spacing: 0.06em; color: var(--accent); background: var(--panel-bg-strong);
-               pointer-events: none; white-space: nowrap; }
-  #autopilot i { display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: var(--accent);
-                 animation: breathe 1s ease-in-out infinite alternate; }
-  #autopilot.paused i { animation: none; }
-  @keyframes breathe { from { opacity: 1; } to { opacity: 0.2; } }
-  @media (prefers-reduced-motion: reduce) { #autopilot i { animation: none; } }
-  #status { position: absolute; top: 84px; left: 50%; transform: translateX(-50%); font: 600 22px var(--font-ui);
+  #status { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); font: 600 22px var(--font-ui);
             color: var(--white); background: var(--panel-bg-strong); padding: 6px 14px; border-radius: 8px;
             pointer-events: none; text-align: center; }
   #status small { display: block; margin-top: 2px; font: 400 15px var(--font-ui); }   /* the action, under the headline */
   #status:empty { display: none; }   /* the dark backing only when there is a message */
-  #help { position: absolute; bottom: 10px; left: 10px; background: var(--panel-bg); color: var(--text-help); padding: 8px 12px;
+  /* the status strip (06): readouts along the bottom; a readout = grey label outside a white field, number right-aligned */
+  /* sections full height, divided by 1 px lines (D2): no flex gap, padding inside each section */
+  #strip { position: absolute; left: 0; right: 0; bottom: 0; height: 48px; box-sizing: border-box; display: flex; align-items: stretch;
+           padding: 0 2px 0 0; background: var(--b-strip); border-top: 1px solid var(--b-strip-line);
+           font-family: var(--font-b); color: var(--b-ink); white-space: nowrap; pointer-events: none; }
+  #strip .gap { flex: 1; }
+  /* the phase indicator: a ring whose gap turns clockwise on reel-out, anticlockwise on reel-in; + or − inside */
+  #strip .ph { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 14px; }
+  #strip > .ro { padding: 0 8px; border-left: 1px solid var(--b-strip-line); }
+  #phase-word { font: 600 22px var(--font-b); line-height: 1; }
+  /* the tether length under the phase word: ink fill, magenta marks at the optimum's switch lengths */
+  #strip .phw { display: flex; flex-direction: column; gap: 4px; }
+  #ph-len { display: block; }
+  #ph-len .trk { fill: #d4d8dc; } #ph-len-fill { fill: var(--b-ink); }
+  #ph-len line { stroke: var(--b-optimum); stroke-width: 2.5; }
+  /* the switch cue: a magenta tab on top of the phase cell (above the message line when it shows) */
+  #ph-cue { position: absolute; left: 0; bottom: 48px; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px;
+            background: var(--b-optimum); color: #fff; font: 600 16px var(--font-b); pointer-events: none; }
+  .ro { display: flex; align-items: center; gap: 8px; }
+  .ro .lab { font: 500 15px var(--font-b); color: var(--b-label); }
+  .ro .f { display: inline-flex; align-items: center; justify-content: flex-end; height: 34px; min-width: 74px; box-sizing: border-box;
+           padding: 0 8px 2px; background: #fff; border: 1px solid var(--b-field-line); border-radius: 2px; }
+  .ro .in { display: inline-flex; align-items: baseline; gap: 4px; text-box: trim-both cap alphabetic; }   /* digits optically centred */
+  .ro b { font: 600 24px var(--font-b); font-variant-numeric: tabular-nums; }
+  .ro .u { font: 300 17px var(--font-b); color: var(--b-label); }
+  /* a bar (S3 + I2): grey track, one solid fill, a fine ruler under it; magenta markers under the bar */
+  .bar6 { display: block; flex: none; }
+  .bar6 .trk { fill: #d4d8dc; }
+  .bar6 .ink { fill: var(--b-ink); } .bar6 .amb { fill: var(--b-amber); } .bar6 .red { fill: var(--b-red); }
+  .bar6 line { stroke: var(--b-field-line); stroke-width: 1; shape-rendering: crispEdges; }
+  .bar6 .zero { fill: var(--b-ink); }
+  .bar6 .opt { fill: var(--b-optimum); }
+  .bar6 .hol { fill: #fff; stroke: var(--b-optimum); stroke-width: 1.3; }
+  /* tension meter on the strip: the bar, and from layer 2 the tension in kN after it */
+  .ro .f.meter { gap: 10px; padding: 3px 9px 0; }
+  .ro .f.meter .in { padding-bottom: 3px; }
+  #strip .cyc { font: 500 15px var(--font-b); color: var(--b-label); }
+  #strip .cyc b { font: 600 17px var(--font-b); color: var(--b-ink); font-variant-numeric: tabular-nums; }
+  /* strikes (Hard): three squares, red when used */
+  .ro .f.pips { justify-content: center; gap: 5px; min-width: 54px; padding: 0 6px; }
+  .pips i { display: block; width: 10px; height: 10px; box-sizing: border-box; border: 1.5px solid var(--b-label); background: #fff; }
+  .pips i.used { border-color: var(--b-red); background: var(--b-red); }
+  /* the message line, above the strip: prompt or result left (white), caution (amber) or warning (red) right.
+     Alone a message fills the line; two split it, the left part 330 px; the split slides in 200 ms */
+  #msgline { position: absolute; left: 0; right: 0; bottom: 48px; height: 34px; display: flex; pointer-events: none;
+             font: 600 18px var(--font-b); color: var(--b-ink); white-space: nowrap; }
+  #msgline > div { display: flex; align-items: center; gap: 10px; overflow: hidden; box-sizing: border-box; }
+  #msgline > div > :first-child { margin-left: 14px; }
+  #msg-l { flex: none; width: 0; background: #fff; border-top: 1px solid var(--b-strip-line); transition: width 0.2s ease-out; }
+  #msg-r { flex: 1; min-width: 0; }
+  #msgline.left #msg-l { width: 100%; }
+  #msgline.both #msg-l { width: 330px; border-right: 1px solid var(--b-strip-line); }
+  #msg-r.caution { background: var(--b-amber); color: var(--b-ink); }
+  #msg-r.warning { background: var(--b-red); color: #fff; }
+  #msgline svg { flex: none; }
+  #msgline .do { font-weight: 500; }
+  #msgline .mi { display: inline-flex; align-items: baseline; gap: 8px; text-box: trim-both cap alphabetic; }   /* a result */
+  #msgline .mi b { font: 600 20px var(--font-b); font-variant-numeric: tabular-nums; }
+  #msgline .lab2 { font: 500 15px var(--font-b); color: var(--b-label); margin-left: 14px; }
+  #msgline .u2 { font: 300 15px var(--font-b); color: var(--b-label); margin-left: -4px; }
+  /* a key drawn as a key: white top on a grey base */
+  .kc { display: inline-block; line-height: 1; font: 600 13px var(--font-b); color: var(--b-ink); background: var(--b-key-base);
+        border-radius: 5px; padding: 1px 2px 4px; vertical-align: middle; }
+  .kc > span { display: block; background: #fff; border-radius: 4px; padding: 2px 6px; }
+  #help { position: absolute; bottom: 58px; left: 10px; background: var(--panel-bg); color: var(--text-help); padding: 8px 12px;
           border-radius: 8px; font: 15px var(--font-ui); line-height: 1.5; pointer-events: none; }
-  .bar { display: inline-block; width: 120px; height: 9px; background: var(--bar-bg); position: relative; vertical-align: middle; border-radius: 3px; }
-  .bar > i { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 3px; }
+  body.msg-on #help { bottom: 92px; }   /* above the message line while it shows */
+  /* "Info [L]  Help [H]": white words and keycaps floating above the strip at the right, no box;
+     key feedback (a keycap and a word) shows to their left for 1.5 s */
+  #keys-float { position: absolute; right: 14px; bottom: 58px; display: flex; align-items: center; gap: 14px; pointer-events: none; }
+  body.msg-on #keys-float { bottom: 92px; }
+  #keys-float button { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; cursor: pointer;
+                       font: 600 15px var(--font-b); color: #fff; pointer-events: auto; }
+  #keys-float button:hover .kc > span, #keys-float button.on .kc > span { background: var(--b-strip); }
+  #keynote { display: inline-flex; align-items: center; gap: 6px; margin-right: 4px; font: 600 15px var(--font-b); color: #fff;
+             opacity: 0; transition: opacity 0.3s; }
+  #ap-tag { font: 500 13px var(--font-b); color: var(--b-label); border: 1px solid var(--b-field-line); border-radius: 2px; padding: 2px 5px; }
+  /* the drum inset: white frame and grey ring round the picture, a "Drum [1] [2]" tab on its top edge */
+  .inset-frame { position: absolute; border: 3px solid #fff; pointer-events: none; }
+  .itab { position: absolute; right: -4px; bottom: calc(100% + 3px); height: 32px; box-sizing: border-box; display: flex; align-items: center;
+          gap: 6px; padding: 0 7px 0 10px; background: var(--b-strip); border: 1px solid var(--b-field-line); border-bottom: none;
+          font: 500 15px var(--font-b); color: var(--b-label); pointer-events: auto; }
+  .itab > span:first-child { margin-right: 4px; }
+  .itab.alone { bottom: auto; border-bottom: 1px solid var(--b-field-line); cursor: pointer; }
+  .inset-bts { position: absolute; right: 4px; bottom: 4px; display: flex; gap: 4px; }
+  .ib { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 4px; box-sizing: border-box;
+        font: 600 13px var(--font-b); color: var(--b-ink); background: #fff; border: 1px solid var(--b-field-line); border-radius: 3px;
+        cursor: pointer; pointer-events: auto; }
+  .ib.on { background: var(--b-ink); border-color: var(--b-ink); color: #fff; }
+  /* layer 2 (B2): no panels; see-through rows with a dark label, solid white bar and number boxes.
+     Kite top left; ground station under the drum inset, as wide as its frame */
+  .l2col { position: absolute; width: 232px; display: flex; flex-direction: column; gap: 5px; font-family: var(--font-b);
+           color: var(--b-ink); white-space: nowrap; pointer-events: none; }
+  #l2kite { top: 10px; left: 10px; }
+  #l2gs { right: 10px; }
+  .l2r { box-sizing: border-box; padding: 3px 3px 3px 9px; background: rgba(255,255,255,0.55); border: 1px solid rgba(154,161,170,0.9);
+         border-radius: 2px; }
+  .l2r .lab { font: 500 15px var(--font-b); }
+  .l2r.num { display: flex; align-items: center; justify-content: space-between; }
+  .l2r.bar { padding-top: 4px; }
+  .l2r .bb { display: flex; gap: 6px; margin-top: 3px; }
+  .l2r .bx { display: flex; align-items: center; box-sizing: border-box; height: 30px; background: #fff; border: 1px solid var(--b-field-line);
+             border-radius: 2px; }
+  .l2r.bar .bx { height: 38px; }
+  .l2r .bx.b { flex: 1; justify-content: center; padding: 3px 8px 0; }
+  .l2r .bx.n { min-width: 72px; justify-content: flex-end; padding: 0 6px 2px; }
+  .l2r .in { display: inline-flex; align-items: baseline; gap: 3px; text-box: trim-both cap alphabetic; }
+  .l2r b { font: 600 20px var(--font-b); font-variant-numeric: tabular-nums; }
+  .l2r .u { font: 300 15px var(--font-b); color: var(--b-label); }
+  .l2r.pos { display: flex; justify-content: center; padding: 6px 3px 3px; }
+  .l2r.txt { padding: 6px 9px; font: 500 15px var(--font-b); }
+  .l2r.txt span { font-variant-numeric: tabular-nums; }
+  .dome .grid { stroke: #d4d8dc; stroke-width: 0.75; fill: none; }
+  .dome .rim { fill: #fff; stroke: var(--b-field-line); stroke-width: 1; }
+  .dome .opt { fill: none; stroke: var(--b-optimum); stroke-width: 1.3; stroke-dasharray: 3 2.5; }
+  .dome .trail { fill: none; stroke: var(--b-ink); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
   .warn { color: var(--warn); } .bad { color: var(--bad); } .ok { color: var(--ok); }
   #menu { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
           background: var(--overlay-bg); font-family: var(--font-ui); color: var(--text-bright); z-index: 5; }
@@ -102,30 +209,63 @@
   #mode-desc { margin: -12px 0 18px; font-size: 13px; line-height: 1.45; color: var(--muted); }
   #mode-desc b { color: var(--white); }
   #menu-opt b { color: var(--white); }
-  .bar.wide { width: 150px; }
-  .bar > u { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--white); }
   .dim { color: var(--dim); }
-  #details { position: absolute; top: 10px; right: 10px; background: var(--panel-bg); color: var(--text); padding: 10px 12px;
-             border-radius: 8px; font-size: 12px; line-height: 1.45; pointer-events: none; white-space: pre; }
-  #hud-more, #help-tag { pointer-events: auto; margin-top: 6px; padding: 2px 8px; font: 12px var(--font-ui); color: var(--muted);
-              background: var(--btn-bg); border: 1px solid var(--btn-border); border-radius: 4px; cursor: pointer; }
-  #hud-more:hover, #help-tag:hover { color: var(--text); border-color: var(--accent); }
-  .inset-btn { pointer-events: auto; padding: 2px 8px; font: 12px var(--font-ui); color: var(--muted); background: var(--btn-bg);
-               border: 1px solid var(--btn-border); border-radius: 4px; cursor: pointer; }
-  .inset-btn:hover, .inset-btn.sel { color: var(--text); border-color: var(--accent); }
-  #help.collapsed { background: none; padding: 0; }
-  #help.collapsed #help-keys { display: none; }
-  #help.collapsed #help-tag { margin-top: 0; }
-  #plots { position: absolute; bottom: 96px; right: 10px; display: flex; gap: 10px; align-items: flex-end; pointer-events: none; }
-  #winchplot { background: var(--panel-bg); color: var(--text); padding: 8px 10px;
-               border-radius: 8px; font-size: 12px; line-height: 1.5; pointer-events: none; }
-  #powerplot { background: var(--panel-bg); color: var(--text); padding: 8px 10px;
-               border-radius: 8px; font-size: 12px; line-height: 1.5; pointer-events: none; }
-  #powerplot svg text { fill: var(--muted); font: 12px var(--font-ui); }
-  #winchplot svg text { fill: var(--muted); font: 12px var(--font-ui); }
-  #toast { position: absolute; bottom: 86px; left: 50%; transform: translateX(-50%); background: var(--panel-bg-strong); color: var(--text-bright);
-           padding: 10px 16px; border-radius: 10px; font: 15px var(--font-ui); opacity: 0; transition: opacity 0.4s; pointer-events: none; }
-  #toast small { display: block; margin-top: 2px; font-size: 13px; color: var(--muted); }   /* the detail, under the news */
+  /* layer 3: a solid sidebar on the right, from the top to the strip; the 3D view shrinks to the space left of it
+     (game.js layoutView) and layer 2 shrinks to 85 % beside it */
+  #side { position: absolute; top: 0; right: 0; bottom: 48px; width: 380px; box-sizing: border-box; padding: 10px 14px;
+          background: var(--b-page); border-left: 1px solid var(--b-strip-line); font-family: var(--font-b); color: var(--b-ink);
+          overflow: hidden auto; }
+  #side .tabs { display: flex; align-items: center; gap: 2px; padding-bottom: 6px; border-bottom: 1px solid #dde0e4; }
+  #side .tabs button { padding: 3px 9px; border: 1px solid transparent; border-radius: 2px; background: none; cursor: pointer;
+                       font: 500 15px var(--font-b); color: var(--b-label); }
+  #side .tabs button:hover { color: var(--b-ink); }
+  #side .tabs button.on { background: #fff; border-color: var(--b-field-line); font-weight: 600; color: var(--b-ink); }
+  #side .tabs .kc { margin-left: auto; }
+  #side h3 { margin: 10px 0 2px; font: 600 16px var(--font-b); }
+  #side .sub { display: flex; align-items: flex-end; justify-content: space-between; margin: 4px 0 3px; font: 500 15px var(--font-b);
+               color: var(--b-label); }
+  #side .plot { background: #fff; border: 1px solid #dde0e4; }
+  #side .plot svg { display: block; }
+  #side svg .ax { font: 400 12px var(--font-b); fill: var(--b-label); }
+  /* number boxes (as layer 2's): label, then a white box with the number right-aligned */
+  #side .pair { display: grid; grid-template-columns: 1fr 76px 1fr 76px; gap: 5px 12px; align-items: center; margin-top: 5px; }
+  #side .lab { font: 500 15px var(--font-b); }
+  #side .nb { display: inline-flex; align-items: center; justify-content: flex-end; box-sizing: border-box; height: 28px; padding: 0 6px 2px;
+              background: #fff; border: 1px solid var(--b-field-line); border-radius: 2px; }
+  #side .in { display: inline-flex; align-items: baseline; gap: 3px; text-box: trim-both cap alphabetic; }
+  #side .nb b { font: 600 20px var(--font-b); font-variant-numeric: tabular-nums; }
+  #side .nb .u { font: 300 15px var(--font-b); color: var(--b-label); }
+  #side .bpair { display: grid; grid-template-columns: 80px 1fr 76px; gap: 12px; align-items: center; margin-top: 5px; }
+  #side .bpair .bx { display: flex; align-items: center; justify-content: center; box-sizing: border-box; height: 34px; padding: 3px 8px 0;
+                     background: #fff; border: 1px solid var(--b-field-line); border-radius: 2px; }
+  #side .tbl { display: grid; grid-template-columns: 1fr 92px 92px; gap: 5px 8px; align-items: center; margin-top: 6px; }
+  #side .tbl .hd { text-align: right; font: 500 15px var(--font-b); color: var(--b-label); }
+  /* small boxes: toggles and choices (T1); the chosen one has an ink border and is semi-bold */
+  #side .so { display: inline-flex; align-items: center; gap: 4px; height: 20px; box-sizing: border-box; padding: 0 6px; background: none;
+              border: 1px solid transparent; border-radius: 0; font: 400 15px var(--font-b); color: var(--b-label); }
+  #side button.so { cursor: pointer; }
+  #side .so.on { border-color: var(--b-ink); font-weight: 600; color: var(--b-ink); background: #fff; }
+  #side .sg { display: inline-flex; gap: 3px; }
+  #side .sw { display: inline-block; width: 12px; height: 2px; }
+  /* settings: a heading above one box of rows; key caps after the label, the choice on the right */
+  #side .sh { margin: 8px 0 3px; font: 500 15px var(--font-b); color: var(--b-label); }
+  #side .sbox { background: #fff; border: 1px solid #dde0e4; }
+  #side .srow { display: flex; align-items: center; gap: 6px; padding: 4px 8px; font: 500 15px var(--font-b); }
+  #side .srow + .srow { border-top: 1px solid #eef0f2; }
+  #side .srow .kc { font-size: 12px; }
+  #side .srow .sg { margin-left: auto; }
+  #side .stp { display: inline-flex; margin-left: auto; }
+  #side .stp button, #side .stp span { display: inline-flex; align-items: center; justify-content: center; height: 24px; box-sizing: border-box;
+                                       border: 1px solid var(--b-field-line); background: #fff; font: 500 15px var(--font-b); color: var(--b-ink); }
+  #side .stp button { width: 26px; cursor: pointer; }
+  #side .stp span { min-width: 64px; border-left: none; border-right: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #side .stp.lock button { color: #c4c9cf; cursor: default; }
+  #side .snote { padding: 0 8px 6px; font: 400 15px var(--font-b); color: var(--b-label); }
+  body.l3 #l2kite { transform: scale(0.85); transform-origin: top left; }
+  body.l3 #l2gs { right: 390px; transform: scale(0.85); transform-origin: top right; }
+  body.l3 #msgline { right: 380px; }
+  body.l3 #keys-float { right: 394px; }
+  body.l3 #status { left: calc((100% - 380px) / 2); }
   #results { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--overlay-bg-light);
              font-family: var(--font-ui); color: var(--text-bright); pointer-events: none; }
   #results .card { background: var(--card-bg-strong); border-radius: 14px; padding: 26px 34px; min-width: 460px; text-align: center; }
@@ -136,9 +276,8 @@
 </style>
 </head>
 <body>
-<div id="hud"><div id="hud-lines"></div><button id="hud-more" tabindex="-1"></button></div>
-<div id="phase" style="display:none"></div>
-<div id="autopilot" style="display:none"><i></i>AUTOPILOT</div>
+<div id="l2kite" class="l2col" style="display:none"></div>
+<div id="l2gs" class="l2col" style="display:none"></div>
 <div id="status"></div>
 <div id="menu" style="display:none"><div class="card">
   <h1>AWESim <span class="dim" style="font-size:0.45em;font-weight:normal">v1.4.0</span></h1>
@@ -165,11 +304,31 @@
   </div>
   <div class="note">Reel out flying figure-eights, then climb and reel in. Don't pay out the whole tether: it snaps. Score: the net energy of full pumping cycles (50 m stroke or more). In Hard, three strikes (overload or overspeed) end the run.</div>
 </div></div>
-<div id="details" style="display:none"></div>
-<div id="plots"><div id="powerplot" style="display:none"></div><div id="winchplot" style="display:none"></div></div>
-<div id="toast"></div>
+<div id="side" style="display:none">
+  <div class="tabs"><button data-tab="winch">Winch</button><button data-tab="kite">Kite</button><button data-tab="cycle">Cycle</button><button data-tab="wind">Wind</button><button data-tab="view">View</button><span class="kc"><span>Tab</span></span></div>
+  <section data-tab="winch"><h3>Winch</h3></section>
+  <section data-tab="kite"><h3>Aerodynamics</h3></section>
+  <section data-tab="cycle"><h3>Power</h3></section>
+  <section data-tab="wind"><h3>Wind</h3></section>
+  <section data-tab="view"><h3>View</h3></section>
+</div>
 <div id="results" style="display:none"></div>
-<div id="help" class="collapsed"><div id="help-keys"></div><button id="help-tag" tabindex="-1">keys (H)</button></div>
+<div id="msgline" style="display:none"><div id="msg-l"></div><div id="msg-r"></div></div>
+<div id="ph-cue" style="display:none"></div>
+<div id="strip">
+  <div class="ph"><svg width="32" height="32" viewBox="-1 -1 34 34" aria-hidden="true">
+    <circle cx="16" cy="16" r="11" fill="none" stroke="currentColor" stroke-width="2.4"/>
+    <rect id="ring-gap" x="24.6" y="13.5" width="4.8" height="5" style="fill: var(--b-strip)"/>
+    <line x1="11.5" y1="16" x2="20.5" y2="16" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+    <line id="ring-plus" x1="16" y1="11.5" x2="16" y2="20.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+  </svg><span class="phw"><span id="phase-word"></span><svg id="ph-len" width="118" height="12" aria-hidden="true">
+    <rect class="trk" y="2" width="118" height="8"/><rect id="ph-len-fill" y="2" width="0" height="8"/>
+    <line id="ph-len-in" y1="0" y2="12" style="display:none"/><line id="ph-len-out" y1="0" y2="12" style="display:none"/>
+  </svg></span><span id="ap-tag" style="display:none">Autopilot</span></div>
+  <div class="gap"></div>
+</div>
+<div id="help" style="display:none"><div id="help-keys"></div></div>
+<div id="keys-float"><span id="keynote"></span><button id="btn-info" tabindex="-1" title="information layers (L, or 1 / 2 / 3)">Info <span class="kc"><span>L</span></span></button><button id="btn-help" tabindex="-1" title="all keys (H)">Help <span class="kc"><span>H</span></span></button></div>
 <script src="kites/v3.js"></script>
 <script src="kites/ap2.js"></script>
 <script src="kites/megawes.js"></script>
