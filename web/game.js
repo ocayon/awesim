@@ -833,7 +833,7 @@ function setLayer(n) {
   try { localStorage.setItem(LAYER_KEY, String(n)); } catch (e) { /* storage off */ }
 }
 let detailsOn = infoLayer >= 3;
-const run = { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0, optPct: null, breakWhat: "", breakDetail: "" };
+const run = { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0, refValid: 0, refOpen: 0, refT0: null, breakWhat: "", breakDetail: "" };
 const details = document.getElementById("details"), results = document.getElementById("results");
 details.style.display = detailsOn ? "" : "none";
 // Messages for the message line (drawn by updateMessages, further down; here
@@ -859,7 +859,7 @@ const events = { L: null, R: null }, shown = { L: null, R: null };
 function postEvent(side, m, seconds) { events[side] = { ...m, left: seconds }; }
 function hideResults() { results.style.display = "none"; }
 function resetRun() {
-  Object.assign(run, { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0, optPct: null, breakWhat: "", breakDetail: "" });
+  Object.assign(run, { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0, refValid: 0, refOpen: 0, refT0: null, breakWhat: "", breakDetail: "" });
   hideResults();
   events.L = events.R = shown.L = shown.R = null;      // a new run starts with a clear message line
 }
@@ -889,7 +889,7 @@ function updateRun(o, dtSim) {
     const c = cy.last;
     // the rest (energy, time, stroke, reel-in cost) is in the details' "last cycle" line
     const Po = optPower();
-    if (c.valid && Po) run.optPct = 100 * c.power / Po;   // the strip's Optimum field: the last valid cycle
+    if (c.valid) run.refValid += run.refOpen;          // the optimum's reference counts with the cycle (or drops out)
     if (c.valid)
       postEvent("L", resultMsg("cycle", "Cycle complete", [
         ["Last cycle", (c.power / 1000).toFixed(1), "kW"],
@@ -897,6 +897,10 @@ function updateRun(o, dtSim) {
         ...(Po ? [["Optimum", (100 * c.power / Po).toFixed(0), "%"]] : [])]), 5);
     else postEvent("R", msg("caution", "not-counted", "Cycle not counted", c.why), 5);
   }
+  // the optimum's reference energy for the open cycle: it grows at the optimum's
+  // own reel-out or reel-in power, by the cycle's phase (see optPhasePower)
+  if (cy.open && cy.tStart !== run.refT0) { run.refOpen = 0; run.refT0 = cy.tStart; }   // a new cycle opened
+  if (cy.open) run.refOpen += optPhasePower(cy.phase) * dtSim;
   if (run.strikes >= STRIKES_MAX) endRun("Three strikes: the ground station tripped");
   else if (o.crashed && o.landing) endRun(o.breakCause === "max length" ? "Kite down: the tether ran off the drum" : "Kite down after the tether break", landingText(o));
   else if (o.crashed) endRun("Crashed" + (o.collapseReason ? ` (${o.collapseReason})` : ""));
@@ -944,6 +948,19 @@ function cyclesTime(cy) { return cy.validTime || 0; }
 const WIND_HREF = DATA.wind ? DATA.wind.height_ref : 10;
 function optPower() { return sim.optimum ? sim.optimum.power(sim.cmd.windRef) : null; }
 function pctOpt(P) { const Po = optPower(); return Po ? ` (${(100 * P / Po).toFixed(0)} % of optimum)` : ""; }
+// The optimum's power in one phase [W]: reel-out tension x speed, or reel-in
+// tension x speed (negative), at the wind. Both scaled by one factor so that
+// over the optimum's own cycle (its reel-out, then reel-in durations) the mean
+// is its cycle power (the phase means and the table's power differ by ~6 %).
+// 0 when there is no optimum at this wind.
+function optPhasePower(phase) {
+  const O = sim.optimum, w = sim.cmd.windRef, P = optPower();
+  if (!O || !P) return 0;
+  const Pout = O.at("reel_out_tension", w) * O.at("reel_out_speed", w), Pin = O.at("reel_in_tension", w) * O.at("reel_in_speed", w);
+  const tOut = O.at("reel_out_duration", w), tIn = O.at("reel_in_duration", w);
+  const scale = P * (tOut + tIn) / (Pout * tOut + Pin * tIn);
+  return scale * (phase === "out" ? Pout : Pin);
+}
 function fmtTime(sec) { sec = Math.max(0, Math.ceil(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; }
 
 // ---------------- entry screen ----------------
@@ -1737,12 +1754,23 @@ function updateStrip(o) {
   roPower.set((P < -0.05 ? "−" : "") + Math.abs(P).toFixed(1));   // a real minus sign, and no "−0.0"
   updateTension(o);
   updateStrikes();
+  // Live, every frame: the counted cycles plus the open one so far (a cycle that
+  // ends not counted drops out again). Optimum: that energy over the optimum's
+  // reference energy, which grows at the optimum's own phase powers over the same
+  // cycles (updateRun), so it does not spike in reel-out.
+  const cy = o.cycle, E = cy.energyValid + (cy.open ? o.energy - cy.eStart : 0);   // [J]
+  const ref = run.refValid + (cy.open ? run.refOpen : 0), Po = optPower();
   roOpt.show(!PLANE);                                    // the aircraft have no optimum
-  roOpt.set(run.optPct === null ? "–" : run.optPct.toFixed(0));
+  // "–" before the first cycle, without an optimum at this wind, or while the
+  // reference is still small (under 5 s of the optimum's mean power; an early
+  // reel-in can take it near zero)
+  roOpt.set(Po && ref > 5 * Po ? signed(100 * E / ref, 0) : "–");
   const timed = runLength > 0;                           // free flight: no energy score, no clock
   roEnergy.show(timed); roTime.show(timed);
-  if (timed) { roEnergy.set((o.cycle.energyValid / 3600).toFixed(0)); roTime.set(fmtTime(runLength - o.t)); }
+  if (timed) { roEnergy.set(signed(E / 3600, 0)); roTime.set(fmtTime(runLength - o.t)); }
 }
+// a number with a real minus sign and no "−0"
+function signed(x, digits) { const s = Math.abs(x).toFixed(digits); return (x < 0 && +s !== 0 ? "−" : "") + s; }
 // The phase indicator on the strip: the word, + (reel-out) or − (reel-in), and
 // the ring's gap turning clockwise on reel-out, anticlockwise on reel-in, at one
 // turn per 2 s whatever the frame rate. Still while paused and with reduced motion.
