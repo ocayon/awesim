@@ -767,13 +767,12 @@ function breakLine(atKcu) {
   const seg = atKcu ? N - 1 : 1 + Math.floor(Math.random() * (N - 2));
   const left = sim.L * (N - 1 - seg) / N;              // line the kite carries off
   sim.breakTether(seg);
-  breakToast(atKcu ? "Weak link released at the KCU" : "Tether ruptured", atKcu ? "" : `the kite carries ${left.toFixed(0)} m of line`);
+  noteBreak(atKcu ? "Weak link released at the KCU" : "Tether ruptured", atKcu ? "" : `the kite carries ${left.toFixed(0)} m of line`);
 }
-// the break, and under it: what happened to the line, what to do, and that
-// free flight is outside the model's data (qualitative)
-function breakToast(what, detail = "") {
-  const sub = [detail, "steer down clear of people (↑/↓)", "model only qualitative here"].filter(Boolean).join(" · ");
-  toast(`<span class="bad">${what}</span><small>${sub}</small>`, 9);
+// the break: what happened to the line, for the "tether broken" warning on the
+// message line (which adds what to do)
+function noteBreak(what, detail = "") {
+  run.breakWhat = what; run.breakDetail = detail;
 }
 // paid out to the end, the tether runs off the drum and snaps there (physics.js reelTether)
 let snapSeen = false;
@@ -781,7 +780,7 @@ function checkSnap(o) {
   if (o.broken === null) { snapSeen = false; return; }
   if (snapSeen || o.breakCause !== "max length") return;
   snapSeen = true;
-  breakToast("Tether ran off the drum and snapped", `at ${DATA.tether.length_max.toFixed(0)} m`);
+  noteBreak("Tether ran off the drum and snapped", `at ${DATA.tether.length_max.toFixed(0)} m`);
 }
 
 function relaunch() {
@@ -803,7 +802,6 @@ function relaunch() {
 // tension above OVERLOAD_TRIP x the rating for OVERLOAD_STRIKE_TIME.
 const STRIKES_MAX = 3, OVERLOAD_STRIKE_TIME = 0.3, OVERSPEED_STRIKE_TIME = 2;   // [-], [s], [s]
 const OVERLOAD_TRIP = 1.1;                                                     // x the tether rating
-function strikeDots() { return "●".repeat(run.strikes) + "○".repeat(STRIKES_MAX - run.strikes); }   // ●●○ = 2 of 3
 // Easy is for learning the cycle: overloads only warn there (strikes in Hard).
 let runLength = 300;                                   // [s]; 0 = free flight
 // Information layers: 1 = the essentials, 2 = the whole HUD, 3 = also the
@@ -827,7 +825,7 @@ function setLayer(n) {
   layerBtn.textContent = n < 3 ? "more (L)" : "less (L)";
 }
 let detailsOn = infoLayer >= 3;
-const run = { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0, optPct: null };
+const run = { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0, optPct: null, breakWhat: "", breakDetail: "" };
 const details = document.getElementById("details"), toastEl = document.getElementById("toast"), results = document.getElementById("results");
 details.style.display = detailsOn ? "" : "none";
 let toastTimer = null;
@@ -835,29 +833,51 @@ function toast(html, seconds = 6) {
   toastEl.innerHTML = html; toastEl.style.opacity = 1;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { toastEl.style.opacity = 0; }, seconds * 1000);
 }
+// Messages for the message line (drawn by updateMessages, further down; here
+// because a run's start already posts one).
+const ICON_CAUTION = `<svg width="20" height="18" viewBox="0 0 20 18"><path d="M10 1.5 L19 17 H1 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><rect x="9" y="6.5" width="2" height="5.5" fill="currentColor"/><rect x="9" y="13.3" width="2" height="2" fill="currentColor"/></svg>`;
+const ICON_WARNING = `<svg width="18" height="18" viewBox="0 0 18 18"><rect x="1" y="1" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"/><rect x="8" y="4" width="2" height="6.5" fill="currentColor"/><rect x="8" y="12.2" width="2" height="2" fill="currentColor"/></svg>`;
+const keycap = (k) => `<span class="kc"><span>${k}</span></span>`;
+const PRIO = { prompt: 1, result: 0, caution: 1, warning: 2 };
+// a message: { kind, key (what it is, for the calm rules), html }
+function msg(kind, key, head, sub = "") {
+  const icon = kind === "caution" ? ICON_CAUTION : kind === "warning" ? ICON_WARNING : "";
+  if (icon && sub) sub = sub[0].toUpperCase() + sub.slice(1);   // cautions and warnings: "Overload, 104 %  Depower or ..."
+  return { kind, key, html: `${icon}<span>${head}</span>${sub ? `<span class="do">${sub}</span>` : ""}` };
+}
+// a result: a headline, then label-number-unit triples (no label: the number follows the headline)
+function resultMsg(key, head, items) {
+  return { kind: "result", key, html: `<span class="mi"><span>${head}</span>` +
+    items.map(([lab, num, unit]) => `${lab ? `<span class="lab2">${lab}</span>` : ""}<b>${num}</b>${unit ? `<span class="u2">${unit}</span>` : ""}`).join("") + `</span>` };
+}
+// Timed messages (events): they count down only while on screen, so a result
+// waits behind a prompt instead of being lost. One per side; a new one replaces it.
+const events = { L: null, R: null }, shown = { L: null, R: null };
+function postEvent(side, m, seconds) { events[side] = { ...m, left: seconds }; }
 function hideResults() { results.style.display = "none"; }
 function resetRun() {
-  Object.assign(run, { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0, optPct: null });
+  Object.assign(run, { over: false, reason: "", strikes: 0, overT: 0, inOverload: false, speedT: 0, inOverspeed: false, lastClosed: 0, optPct: null, breakWhat: "", breakDetail: "" });
   hideResults(); toastEl.style.opacity = 0;
+  events.L = events.R = shown.L = shown.R = null;      // a new run starts with a clear message line
 }
 function updateRun(o, dtSim) {
   if (run.over || inMenu || !o.cycle) return;
   checkSnap(o);
   const Tmax = DATA.tether.force_max, scored = runLength > 0;
-  if (scored && mode !== "hard" && o.T > OVERLOAD_TRIP * Tmax) {
-    if (!run.inOverload) { run.inOverload = true; toast(`<span class="warn">Overload</span> above ${(OVERLOAD_TRIP * Tmax / 1000).toFixed(1)} kN<small>fly higher or less crosswind</small>`, 3); }
-  } else if (scored && mode === "hard" && o.T > OVERLOAD_TRIP * Tmax) {
+  // (in Easy the overload is only the warning on the message line)
+  const strikesLeft = () => STRIKES_MAX - run.strikes;
+  if (scored && mode === "hard" && o.T > OVERLOAD_TRIP * Tmax) {
     run.overT += dtSim;
     if (!run.inOverload && run.overT > OVERLOAD_STRIKE_TIME) {
       run.inOverload = true; run.strikes++;
-      toast(`<span class="bad">Overload strike ${strikeDots()}</span><small>above ${(OVERLOAD_TRIP * Tmax / 1000).toFixed(1)} kN</small>`);
+      postEvent("R", msg("warning", "strike", `Overload strike, ${strikesLeft()} left`, `above ${(OVERLOAD_TRIP * Tmax / 1000).toFixed(1)} kN · depower or fly less crosswind`), 3);
     }
   } else if (o.T < 0.95 * Tmax) { run.overT = 0; run.inOverload = false; }
   if (scored && o.overspeed) {
     run.speedT += dtSim;
     if (!run.inOverspeed && run.speedT > OVERSPEED_STRIKE_TIME) {
       run.inOverspeed = true; run.strikes++;
-      toast(`<span class="bad">Overspeed strike ${strikeDots()}</span><small>depower or fly less crosswind</small>`);
+      postEvent("R", msg("warning", "strike", `Overspeed strike, ${strikesLeft()} left`, "depower or fly less crosswind"), 3);
     }
   } else if (o.vWinch < DATA.winch.speed_max - 0.2) { run.speedT = 0; run.inOverspeed = false; }
   const cy = o.cycle;
@@ -867,9 +887,12 @@ function updateRun(o, dtSim) {
     // the rest (energy, time, stroke, reel-in cost) is in the details' "last cycle" line
     const Po = optPower();
     if (c.valid && Po) run.optPct = 100 * c.power / Po;   // the strip's Optimum field: the last valid cycle
-    toast(c.valid
-      ? `${scored ? `Cycle ${cy.count}` : "Practice cycle"}: <b>${(c.power / 1000).toFixed(2)} kW</b>${Po ? `<small>${(100 * c.power / Po).toFixed(0)} % of optimum</small>` : ""}`
-      : `<span class="warn">Cycle not counted</span><small>${c.why}</small>`);
+    if (c.valid)
+      postEvent("L", resultMsg("cycle", "Cycle complete", [
+        ["Last cycle", (c.power / 1000).toFixed(1), "kW"],
+        ["Best", (cy.bestPower / 1000).toFixed(1), "kW"],
+        ...(Po ? [["Optimum", (100 * c.power / Po).toFixed(0), "%"]] : [])]), 5);
+    else postEvent("R", msg("caution", "not-counted", "Cycle not counted", c.why), 5);
   }
   if (run.strikes >= STRIKES_MAX) endRun("Three strikes: the ground station tripped");
   else if (o.crashed && o.landing) endRun(o.breakCause === "max length" ? "Kite down: the tether ran off the drum" : "Kite down after the tether break", landingText(o));
@@ -1110,9 +1133,9 @@ function startGame(m, wind, fromMenu) {
   const gh = ghostHeights(wind);
   const zFly = gh ? gh.outMean : PLANE ? PLANE.start.tetherLength * Math.sin(PLANE.start.elevationDeg * Math.PI / 180) : 150;
   // the wind where it flies first, the reference wind and the optimum under it
-  toast(`Wind <b>${globalThis.KitePhysics.windSpeed(wind, zFly).toFixed(1)} m/s</b> at ${zFly.toFixed(0)} m` +
-        `<small>${wind} m/s at ${WIND_HREF} m` +
-        (PLANE ? `, where the ${PLANE_TEXT.short} flies` : optPower() ? ` · optimum ${(optPower() / 1000).toFixed(1)} kW` : "") + `</small>`, 7);
+  postEvent("L", resultMsg("start", "Wind", [
+    ["", globalThis.KitePhysics.windSpeed(wind, zFly).toFixed(1), `m/s at ${zFly.toFixed(0)} m`],
+    ...(!PLANE && optPower() ? [["Optimum", (optPower() / 1000).toFixed(1), "kW"]] : [])]), 5);
 }
 function showMenu() {
   inMenu = true; paused = true;
@@ -1355,6 +1378,7 @@ function frame(now) {
   updateStreaks(paused ? 0 : elapsed);
   updateHud(o);
   updatePhaseRing(o, paused || inMenu || run.over ? 0 : elapsed);
+  updateMessages(o, paused || inMenu || run.over ? 0 : elapsed);
   updateWinchPlot(o);
   updatePowerPlot(o);
   renderer.render(scene, camera);
@@ -1521,43 +1545,90 @@ function depowerBar(o) {
          `<u style="left:${at(p.upOut)}%;background:#5ccf7f"></u>` +
          `<u style="left:${at(p.upIn)}%;width:6px;margin-left:-3px;background:none;border:2px solid #5aa0ff;box-sizing:border-box"></u></span>`;
 }
-// The phase pill: what to fly now; chasing the optimum, a countdown to the
-// recommended switch so the pilot can start changing the trajectory.
-const phaseEl = document.getElementById("phase");
-const PHASE_WARN = 10;                                 // [s] countdown before the recommended switch
+// ---------------- message line ----------------
+// One line above the strip, only while there is something to say (06-messages.md).
+// Left: a prompt (what to do) or a result (after a cycle, at the start). Right:
+// a caution (amber, triangle) or a warning (red, square). One message per side;
+// alone it fills the line, two split it. Calm rules: a caution must be true for
+// 0.5 s before it shows; the right side holds a message at least 2 s.
 const MAX_LENGTH_WARN = 40;                            // [m] warn this far before the tether runs off the drum
 const DEPOWER_TOL = 0.1;                               // [m] Hard: depower this far off the optimum's setting is prompted
-// the headline, and under it (<small>, a line of its own) what to do
-const PHASE_TEXT = { out: "REEL-OUT <small>fly figure-eights</small>",
-                     in: "REEL-IN <small>climb to the zenith</small>" };
-function updatePhase(o) {
-  const easy = mode !== "hard", chase = runLength > 0;
-  const ph = o.launching ? null : o.phase;
-  if (inMenu || run.over || !ph || o.broken !== null) { phaseEl.style.display = "none"; return; }
-  phaseEl.style.display = "";
-  let cls = ph, html = PHASE_TEXT[ph];
+const CAUTION_DELAY = 0.5, RIGHT_HOLD = 2;             // [s]
+const msgLine = document.getElementById("msgline"), msgL = document.getElementById("msg-l"), msgR = document.getElementById("msg-r");
+let msgClock = 0;                                      // [s] runs while flying, not while paused
+let rightPend = { key: null, since: 0 };               // the caution waiting its CAUTION_DELAY
+// what the situation asks for now, one candidate per side
+function liveMessages(o) {
+  const easy = mode !== "hard", chase = runLength > 0, auto = mode === "auto", more = infoLayer >= 2;
   const pump = sim.cmd.pump, Lmax = DATA.tether.length_max, [lIn, lOut] = switchLengths();
-  if (ph === "out" && o.L > Lmax - MAX_LENGTH_WARN) {
-    cls = "soon"; html = `TETHER NEARLY OUT <small>hold Space</small>`;
-  } else if (chase && ph === "out" && o.L >= lOut) {
-    cls = "soon"; html = `REEL IN NOW <small>hold Space${easy || PLANE ? "" : " and depower ↓"}</small>`;
-  } else if (chase && ph === "in" && o.L <= lIn) {
-    cls = "soon"; html = `REEL OUT NOW <small>release Space${easy || PLANE ? "" : " and power up ↑"}</small>`;
-  } else if (chase && ph === "out" && (lOut - o.L) / Math.max(o.vWinch, 0.3) < PHASE_WARN) {
-    cls = "soon"; html = `Reel-in in ${Math.max((lOut - o.L) / Math.max(o.vWinch, 0.3), 0).toFixed(0)} s <small>climb, then hold Space</small>`;
-  } else if (chase && ph === "in" && (o.L - lIn) / Math.max(-o.vWinch, 0.3) < PHASE_WARN) {
-    cls = "soon"; html = `Reel-out in ${Math.max((o.L - lIn) / Math.max(-o.vWinch, 0.3), 0).toFixed(0)} s <small>then release Space and dive</small>`;
-  } else if (!easy && !PLANE && ph === "in" && o.up < pump.upIn - DEPOWER_TOL) {
-    // Hard: the depower is the pilot's; point at the optimum's setting
-    cls = "soon"; html = `REEL-IN <small>depower ↓ to the hollow mark</small>`;
-  } else if (!easy && !PLANE && ph === "out" && o.up > pump.upOut + DEPOWER_TOL) {
-    cls = "soon"; html = `REEL-OUT <small>power up ↑ to the solid mark</small>`;
+  const Tmax = DATA.tether.force_max, handDepower = !easy && !PLANE;
+  let L = null, R = null;
+  // left: prompts (none for the autopilot: it switches by itself)
+  if (o.broken === null && !o.collapsed && !auto) {
+    if (o.launching) L = msg("prompt", "launch", "Launching", easy ? "reel-out starts by itself" : "power up ↑ once airborne");
+    else if (o.phase === "out" && chase && o.L >= lOut)
+      L = msg("prompt", "reel-in", "Reel in now", `hold ${keycap("Space")}${handDepower ? " and depower ↓" : ""}`);
+    else if (o.phase === "in" && (o.L < 60 || (chase && o.L <= lIn)))   // (also when the tether gets short)
+      L = msg("prompt", "reel-out", "Reel out now", `release ${keycap("Space")}${handDepower ? " and power up ↑" : ""}`);
+    else if (handDepower && o.phase === "in" && o.up < pump.upIn - DEPOWER_TOL)
+      L = msg("prompt", "depower", "Depower ↓", "to the hollow mark");
+    else if (handDepower && o.phase === "out" && o.up > pump.upOut + DEPOWER_TOL)
+      L = msg("prompt", "power-up", "Power up ↑", "to the solid mark");
   }
-  // the strip's ring shows the phase itself; the pill only an instruction (until
-  // the message line takes them), and none for the autopilot
-  if (mode === "auto" || cls === ph) { phaseEl.style.display = "none"; return; }
-  phaseEl.className = cls;
-  phaseEl.innerHTML = html;
+  // right: warnings, then cautions, in priority order
+  if (o.broken !== null) {
+    const where = `${o.height.toFixed(0)} m up, ${Math.hypot(sim.pos[0], sim.pos[1]).toFixed(0)} m out`;
+    R = msg("warning", "broken", run.breakWhat || "Tether broken",
+      !o.tripped ? "drum stopping"
+      : o.collapsed ? `kite collapsed (${o.collapseReason})`
+      : [run.breakDetail, `steer down clear of people (↑/↓) · ${where}`].filter(Boolean).join(" · "));
+  }
+  else if (o.collapsed) R = msg("warning", "collapsed", `Kite collapsed (${o.collapseReason})`,
+    o.model === "6dof" ? "re-inflates when the wind is back on the front" : "");
+  else if (o.deepStall) R = msg("warning", "deep-stall", "Deep stall", "depower to recover");
+  else if (o.stalled) R = msg("warning", "stall", "Stall");
+  else if (o.overload) R = msg("warning", "overload", `Overload, ${(100 * o.T / Tmax).toFixed(0)} %`,
+    easy ? "fly higher or less crosswind" : "depower or fly less crosswind");
+  else if (o.phase === "out" && o.L > Lmax - MAX_LENGTH_WARN) R = msg("caution", "nearly-out", "Tether nearly out", `hold ${keycap("Space")}`);
+  else if (o.overspeed && (more || !easy)) R = msg("caution", "overspeed", "Drum overspeed", "depower or fly less crosswind");   // Hard: it strikes
+  else if (!o.taut) R = msg("caution", "slack", "Tether slack", "ease the turn or reel in faster");
+  else if (o.sideslip && more) R = msg("caution", "sideslip", `Sideslip ${Math.abs(o.betaDeg).toFixed(0)}°`, "steer back");
+  return { L, R };
+}
+const higher = (a, b) => (!b || (a && PRIO[a.kind] >= PRIO[b.kind])) ? a : b;   // ties: a wins
+function updateMessages(o, dt) {
+  msgClock += dt;
+  let L = null, R = null;
+  if (!inMenu && !run.over && !o.crashed && !paused) {   // crashed and paused keep their own sign
+    const live = liveMessages(o);
+    // left: a prompt beats a result
+    L = live.L || events.L;
+    // right: a caution waits CAUTION_DELAY; the higher kind wins, an event wins a tie
+    if (!live.R || live.R.key !== rightPend.key) rightPend = { key: live.R ? live.R.key : null, since: msgClock };
+    const ready = live.R && (live.R.kind === "warning" || msgClock - rightPend.since >= CAUTION_DELAY) ? live.R : null;
+    R = higher(events.R, ready);
+    // hold what is shown for RIGHT_HOLD, unless something higher comes
+    const s = shown.R;
+    if (s && (!R || R.key !== s.key) && msgClock < s.until && (!R || PRIO[R.kind] <= PRIO[s.kind])) R = s;
+  }
+  // events count down only while on screen
+  for (const side of ["L", "R"]) {
+    const m = side === "L" ? L : R;
+    if (events[side] && m && m.key === events[side].key) { events[side].left -= dt; if (events[side].left <= 0) events[side] = null; }
+  }
+  R = R && { ...R, until: shown.R && shown.R.key === R.key ? shown.R.until : msgClock + RIGHT_HOLD };
+  setSide("L", L); setSide("R", R);
+  msgLine.style.display = L || R ? "" : "none";
+  msgLine.className = L && R ? "both" : L ? "left" : R ? "right" : "";
+  document.body.classList.toggle("msg-on", !!(L || R));
+}
+function setSide(side, m) {
+  const el = side === "L" ? msgL : msgR;
+  shown[side] = m;
+  if (!m) return;                                      // keep the old text while it slides away
+  const cls = m.kind === "result" ? "result" : m.kind;
+  if (el.dataset.kind !== cls) { el.className = cls; el.dataset.kind = cls; }
+  if (el.dataset.html !== m.html) { el.innerHTML = m.html; el.dataset.html = m.html; }
 }
 // the tether lengths where the optimum (or the fallback) switches phase
 function switchLengths() { return sim.switchLengths(); }
@@ -1682,7 +1753,6 @@ function updatePhaseRing(o, dt) {
   ringGap.setAttribute("transform", `rotate(${ringAngle.toFixed(1)} 16 16)`);
 }
 function updateHud(o) {
-  updatePhase(o);
   updateAutopilotSign(o);
   updateStrip(o);
   const c = DATA.controls, easy = mode !== "hard", cy = o.cycle, pump = sim.cmd.pump;
@@ -1712,6 +1782,11 @@ function updateHud(o) {
     lines.push(row("cycles", `${cy.count}${cy.bestPower > 0 ? ` · best ${(cy.bestPower / 1000).toFixed(1)} kW` : ""}`));
   else if (more && cy.last && cy.last.valid)
     lines.push(`<span class="dim">last cycle ${(cy.last.power / 1000).toFixed(1)} kW${pctOpt(cy.last.power)} (practice, not scored)</span>`);
+  // the model's notes: off the message line, from layer 2
+  const note = o.saturated ? "turn limited by lift"
+    : o.pastData ? `α ${o.alphaWingDeg.toFixed(0)}° past the ${PLANE_TEXT.short} data`
+    : !o.alphaValid ? `outside ${MODEL === "rom" ? "ROM validity" : "the tables' range"}` : "";
+  if (more && note) lines.push(row("note", `<span class="warn">${note}</span>`));
   hud.innerHTML = lines.join("\n");
 
   if (detailsOn) {
@@ -1736,35 +1811,14 @@ energy       ${(o.energy / 3600).toFixed(1)} Wh total (incl. open cycle)
 last cycle   ${last ? `${(last.power / 1000).toFixed(2)} kW · ${last.time.toFixed(0)} s · stroke ${last.stroke.toFixed(0)} m · reel-in ${(100 * last.reelInCost).toFixed(0)} %${last.valid ? "" : " · not counted"}` : "—"}
 KCU speed    ×${sim.cmd.rateScale}`;
   }
-  // The status: a headline (what happened) and, under it, smaller, what to do.
-  // In priority order; the notes marked "more" show from info layer 2 on.
-  // CAPITALS: act now; lowercase: a note.
+  // The status: only the states that stop the flight (crashed, paused), for now
+  // here; everything else is on the message line (updateMessages).
   const say = (head, sub) => head + (sub ? `<small>${sub}</small>` : "");
   let msg = "";
   if (inMenu || run.over) msg = "";
   else if (o.crashed) msg = say(`<span class="bad">CRASHED</span>${o.collapseReason ? " (" + o.collapseReason + ")" : ""}`, "R to relaunch");
   else if (paused) msg = say("PAUSED", "P to resume");
-  else if (o.broken !== null) {
-    // the break outranks the collapse: the drum prompt must stay visible
-    const where = `${o.height.toFixed(0)} m up, ${Math.hypot(sim.pos[0], sim.pos[1]).toFixed(0)} m out`;
-    msg = say(`<span class="bad">TETHER BROKEN</span>`, !o.tripped ? "drum stopping"
-      : o.collapsed ? `kite collapsed (${o.collapseReason})`
-      : `steer down clear of people · ${where}`);
-  }
-  else if (o.collapsed) msg = say(`<span class="bad">KITE COLLAPSED</span> (${o.collapseReason})`,
-    o.model === "6dof" ? "re-inflates when the wind is back on the front" : "");
-  else if (o.launching) msg = say("LAUNCHING", easy ? "reel-out starts by itself" : "power up ↑ once airborne");
-  else if (o.phase === "in" && o.L < 60) msg = say(`<span class="warn">tether short</span>`, "release Space");
-  else if (o.sideslip && more) msg = say(`<span class="warn">sideslip ${Math.abs(o.betaDeg).toFixed(0)}°</span>`, "steer back");
-  else if (o.deepStall) msg = say(`<span class="bad">DEEP STALL</span>`, "depower to recover");
-  else if (!o.taut) msg = say(`<span class="warn">tether slack</span>`);
-  else if (o.stalled) msg = say(`<span class="bad">STALL</span>`);
-  else if (o.overload) msg = say(`<span class="bad">OVERLOAD</span>`);
-  else if (o.overspeed && (more || !easy)) msg = say(`<span class="bad">drum overspeed</span>`);   // Hard: strikes, so layer 1
-  else if (o.saturated && more) msg = say(`<span class="warn">turn limited by lift</span>`);
-  else if (o.pastData && more) msg = say(`<span class="warn">α ${o.alphaWingDeg.toFixed(0)}° past the ${PLANE_TEXT.short} data</span>`);
-  else if (!o.alphaValid && more) msg = say(`<span class="warn">outside ${MODEL === "rom" ? "ROM validity" : "the tables' range"}</span>`);
-  status.innerHTML = msg;
+  if (status.innerHTML !== msg) status.innerHTML = msg;
 }
 
 requestAnimationFrame(frame);
