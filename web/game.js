@@ -1499,17 +1499,14 @@ let msgClock = 0;                                      // [s] runs while flying,
 let rightPend = { key: null, since: 0 };               // the caution waiting its CAUTION_DELAY
 // what the situation asks for now, one candidate per side
 function liveMessages(o) {
-  const easy = mode !== "hard", chase = runLength > 0, auto = mode === "auto", more = infoLayer >= 2;
-  const pump = sim.cmd.pump, Lmax = DATA.tether.length_max, [lIn, lOut] = switchLengths();
+  const easy = mode !== "hard", auto = mode === "auto", more = infoLayer >= 2;
+  const pump = sim.cmd.pump, Lmax = DATA.tether.length_max;
   const Tmax = DATA.tether.force_max, handDepower = !easy && !PLANE;
   let L = null, R = null;
   // left: prompts (none for the autopilot: it switches by itself)
   if (o.broken === null && !o.collapsed && !auto) {
     if (o.launching) L = msg("prompt", "launch", "Launching", easy ? "reel-out starts by itself" : "power up ↑ once airborne");
-    else if (o.phase === "out" && chase && o.L >= lOut)
-      L = msg("prompt", "reel-in", "Reel in now", `hold ${keycap("Space")}${handDepower ? " and depower ↓" : ""}`);
-    else if (o.phase === "in" && (o.L < 60 || (chase && o.L <= lIn)))   // (also when the tether gets short)
-      L = msg("prompt", "reel-out", "Reel out now", `release ${keycap("Space")}${handDepower ? " and power up ↑" : ""}`);
+    // (the switch, "hold / release Space", is the phase cell's cue: switchCue)
     else if (handDepower && o.phase === "in" && o.up < pump.upIn - DEPOWER_TOL)
       L = msg("prompt", "depower", "Depower ↓", "to the hollow mark");
     else if (handDepower && o.phase === "out" && o.up > pump.upOut + DEPOWER_TOL)
@@ -1605,17 +1602,17 @@ function stripField(label, cls, right) {
   return { el, f: el.querySelector(".f"), show(on) { el.style.display = on ? "" : "none"; } };
 }
 const roPower = readout("Power", "kW", 104);
-// "cycle 6.1" after Power, from layer 2: this cycle's mean power so far [kW]
+// "cycle 6.1" after Power (in its section), from layer 2: this cycle's mean power so far [kW]
 const cycEl = document.createElement("span");
 cycEl.className = "cyc"; cycEl.innerHTML = "cycle <b></b>";
-stripEl.insertBefore(cycEl, stripEl.querySelector(".gap"));
+roPower.el.appendChild(cycEl);
 const cycNum = cycEl.querySelector("b");
 // Tension meter: the bar from 0 to 125 % of the rating, ink up to 80 %, amber to
 // 100 %, red above. Chasing the optimum, a magenta line under it around the
 // optimum's tension for this phase. From layer 2 the tension in kN after it.
 const TENSION_TOP = 1.25, OPT_BAND = 0.075;            // [x rating] scale end; the optimum's line is +-7.5 % of the rating
 const roTension = stripField("Tension", "meter");
-const tensionBar = makeBar(128, { lo: 0, hi: TENSION_TOP, amber: 0.8, red: 1 });
+const tensionBar = makeBar(100, { lo: 0, hi: TENSION_TOP, amber: 0.8, red: 1 });
 roTension.f.innerHTML = `<span class="in" style="display:none"><b></b><span class="u">kN</span></span>`;
 roTension.f.prepend(tensionBar.svg);
 const tensionNum = roTension.f.querySelector(".in"), tensionNumB = tensionNum.querySelector("b");
@@ -1634,7 +1631,7 @@ function updateTension(o) {
 // here; marks at the optimum's reel-out (solid) and reel-in (hollow) settings
 const roDepower = stripField("Depower", "meter");
 const [DEPOWER_LO, DEPOWER_HI] = DATA.controls.depower_range;   // [m] power-tape length: more is more depowered
-const depowerStripBar = makeBar(84, { lo: DEPOWER_LO, hi: DEPOWER_HI });
+const depowerStripBar = makeBar(70, { lo: DEPOWER_LO, hi: DEPOWER_HI });
 roDepower.f.append(depowerStripBar.svg);
 const roOpt = readout("Optimum", "%", 70, true),
       roEnergy = readout("Energy", "Wh", 92, true), roTime = readout("Time", "", 74, true);
@@ -1678,11 +1675,51 @@ const ringGap = document.getElementById("ring-gap"), ringPlus = document.getElem
 const RING_SPEED = 180;                                // [deg/s]
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 let ringAngle = -90;                                   // [deg] the gap's angle; SVG angles turn clockwise (y points down)
+// Under the word: the tether length, TETHER_LO to the drum's end (as layer 2's bar),
+// magenta marks at the optimum's switch lengths while chasing it.
+const phCell = stripEl.querySelector(".ph"), phLenFill = document.getElementById("ph-len-fill"),
+      phLenIn = document.getElementById("ph-len-in"), phLenOut = document.getElementById("ph-len-out");
+const PH_LEN_W = 118;                                  // [px]
+const phX = (L) => (PH_LEN_W * Math.min(Math.max((L - TETHER_LO) / (DATA.tether.length_max - TETHER_LO), 0), 1)).toFixed(1);
+// The switch cue (06 step 29): at the switch length a magenta tab "hold / release
+// [Space]" on top of the phase cell; the cell and the bar's fill pulse magenta
+// (about once a second) until you switch. The same trigger as the old "Reel in
+// now" / "Reel out now" prompts; none for the autopilot.
+const cueEl = document.getElementById("ph-cue");
+const CUE_PERIOD = 1;                                  // [s] one pulse
+const INK_RGB = [26, 29, 33], MAG_RGB = [192, 57, 154];   // --b-ink, --b-optimum
+let cueShown = null, cueT = 0;
+function switchCue(o) {                                // "in" (time to reel in), "out", or null
+  if (mode === "auto" || o.broken !== null || o.collapsed || o.launching || inMenu || run.over) return null;
+  const chase = runLength > 0, [lIn, lOut] = switchLengths();
+  if (o.phase === "out" && chase && o.L >= lOut) return "in";
+  if (o.phase === "in" && (o.L < 60 || (chase && o.L <= lIn))) return "out";   // (also when the tether gets short)
+  return null;
+}
+function updatePhaseCue(o, dt) {
+  const marks = runLength > 0 && !!sim.optimum, [lIn, lOut] = switchLengths();
+  phLenFill.setAttribute("width", phX(o.L));
+  phLenIn.style.display = phLenOut.style.display = marks ? "" : "none";
+  if (marks) { const xi = phX(lIn), xo = phX(lOut); phLenIn.setAttribute("x1", xi); phLenIn.setAttribute("x2", xi); phLenOut.setAttribute("x1", xo); phLenOut.setAttribute("x2", xo); }
+  const cue = switchCue(o);
+  if (cue !== cueShown) {
+    cueShown = cue; cueT = 0;
+    cueEl.style.display = cue ? "" : "none";
+    if (cue) cueEl.innerHTML = `${cue === "in" ? "hold" : "release"} ${keycap("Space")}`;
+  }
+  cueEl.style.bottom = (msgLine.style.display === "none" ? 48 : 48 + 34) + "px";   // above the message line when it shows
+  if (!cue) { phCell.style.background = ""; phLenFill.style.fill = ""; return; }
+  cueT += dt;
+  const k = reducedMotion ? 1 : 0.5 + 0.5 * Math.cos(2 * Math.PI * cueT / CUE_PERIOD);   // 1 at a pulse's peak
+  phCell.style.background = `rgba(192,57,154,${(reducedMotion ? 0.15 : 0.07 + 0.15 * k).toFixed(3)})`;
+  phLenFill.style.fill = `rgb(${INK_RGB.map((c, i) => Math.round(c + (MAG_RGB[i] - c) * k)).join(",")})`;
+}
 function updatePhaseRing(o, dt) {
   const out = o.launching || o.phase === "out";        // launching: the tether pays out
   const word = o.broken !== null ? "Tether broken" : o.launching ? "Launch" : out ? "Reel-out" : "Reel-in";
   if (phaseWord.textContent !== word) phaseWord.textContent = word;
   ringPlus.style.display = out ? "" : "none";
+  updatePhaseCue(o, dt);
   if (reducedMotion || o.broken !== null) return;
   ringAngle = (ringAngle + (out ? 1 : -1) * RING_SPEED * dt) % 360;   // angle += direction x speed x time
   ringGap.setAttribute("transform", `rotate(${ringAngle.toFixed(1)} 16 16)`);
