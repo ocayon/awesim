@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.4.1
+
+- **6-DOF kite: AWETrim's 2026-12-13 tables.** The trim-corrected identification
+  (AWETrim b77d6ed: a smooth increment on the u_p / u_s nodes, fitted to the residual
+  at the sweep's 421 trims; static CZ moves by up to 0.09, Cm by up to 0.16), re-massed
+  to system.yaml by AWETrim's `remass_6dof_coefficients.py`. The rigid bodies are
+  unchanged: system.yaml's 8.4 kg KCU by default, the 2019 flights' 22 kg with
+  `&rigid=flown2019`. Coefficient file sha256 71b6aed9c842.
+- **Shared test cases committed** (`tests/shared_cases/shared_cases_v1.json`, from
+  awes-dynamics on the same file), so CI compares the port instead of skipping: 60
+  load and coefficient cases (agree to 1e-13) and three 10 s flights on a rigid link
+  (b straight crosswind, c steering step, d depower step; within 0.4 m and 0.7 deg).
+  Every case lies inside the coefficient tables: outside them AWESim blends to a flat
+  plate / tumbling drag on purpose, and awes-dynamics holds the edge value, so there
+  is nothing to compare. The windless pendulum case is gone (it left the tables), and
+  the flights fly in 4.5 m/s wind (at 6 m/s the drag-free kite passed the airspeed
+  axis). The tether is not compared (a rigid massless link on both sides).
+- Autopilot on the new tables (test, 8 m/s, 150 s): cross-track RMS 0.40 deg, both
+  cycles closed, 11.95 kW against the optimum's 12.92.
+
 ## v1.4.0
 
 - **Kites folder and kite choice.** The kites' data live in `web/kites/` (`v3.js`,

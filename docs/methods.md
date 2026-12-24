@@ -101,8 +101,13 @@ Public sources:
   - The tables were identified from the aerostructural sweep only (VSM on the deformed
     wireframe kite, frozen-shape perturbations), with no flight data.
   - The stability derivatives follow the style of Malz 2019.
-  - The file ships as AWETrim's `data/LEI-V3-KITE/kite_6dof_coeffs.json`, re-massed to
-    `system.yaml` (8.4 kg KCU). `&rigid=flown2019` flies the same tables with the 2019
+  - The tables are AWETrim's identification of 2026-12-13
+    (`results/LEI-V3-KITE/identification/wireframe/rom_6dof/kite_6dof_coeffs.json`,
+    AWETrim b77d6ed), with its trim correction (a smooth increment on the u_p / u_s
+    nodes fitted to the residual at the sweep's 421 trims), re-massed to `system.yaml`
+    (8.4 kg KCU) by AWETrim's `examples/3_rom_identification/remass_6dof_coefficients.py`.
+    The file is awes-dynamics' `data/v3_kite_6dof_coeffs_system.json`, the one its shared
+    test cases are built on. `&rigid=flown2019` flies the same tables with the 2019
     flights' 22 kg KCU.
   - KCU drag areas: AWETrim's `kcu_drag`.
 - **AWESim's choices:**

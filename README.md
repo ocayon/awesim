@@ -106,11 +106,14 @@ rigid wings' attitude assist.
    and ghost paths from `results/LEI-V3-KITE/optimization/power_curve_awesim`), and,
    if AWETrim has it, the 6-DOF coefficient file `data/LEI-V3-KITE/kite_6dof_coeffs.json`
    as `KITE_DATA.coeffs6dof`. `--rigid-variant NAME=FILE` adds another coefficient
-   file's rigid body as a mass variant (`&rigid=NAME`); the release data has
-   `flown2019=<AWETrim>/results/LEI-V3-KITE/identification/wireframe/rom_6dof/kite_6dof_coeffs.json`
-   (the identification's own output, before the re-mass to system.yaml). To refresh
-   only the 6-DOF blocks (plain Python, no AWETrim environment):
+   file's rigid body as a mass variant (`&rigid=NAME`). To refresh only the 6-DOF
+   blocks (plain Python, no AWETrim environment):
    `python export_kite_data.py --coeffs6dof-only --coeffs6dof FILE [--rigid-variant ...]`.
+   The release data (v1.4.1) is awes-dynamics' pair, the 2026-12-13 tables with two
+   rigid bodies: `--coeffs6dof <awes-dynamics>/data/v3_kite_6dof_coeffs_system.json
+   --rigid-variant flown2019=<awes-dynamics>/data/v3_kite_6dof_coeffs.json`; the
+   shared test cases (`tests/shared_cases/`) come from awes-dynamics'
+   `scripts/v3/export_shared_cases.py` on the same file.
 
 2. Build the single file:
 
